@@ -6,13 +6,18 @@ import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as ho
 const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)');
 // claude.ai can force a theme with data-theme; otherwise follow the system.
-const isDark = () => {
+const systemDark = () => {
   const t = document.documentElement.dataset.theme;
   return t ? t === 'dark' : dark.matches;
 };
+// The Appearance setting (Auto/Light/Dark) is applied as a class on <body>.
+const isDark = () => {
+  const b = document.body.classList;
+  return b.contains('dk') ? true : b.contains('lt') ? false : systemDark();
+};
 let engine = 'key'; // 'claude' inside a claude.ai page (uses the viewer's plan), else 'key'
 let claudeBlocked = false;
-const inkColor = () => getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
+const inkColor = () => getComputedStyle(document.body).getPropertyValue('--ink').trim() || (isDark() ? '#ecebe6' : '#1d1d1f');
 const DPR = () => window.devicePixelRatio || 1;
 
 let notes = [];
@@ -107,9 +112,10 @@ function redrawPaper() {
   setupInk(pctx, inkColor());
   strokes.forEach(s => drawStroke(pctx, s));
   const has = strokes.length > 0;
-  $('undo').classList.toggle('hidden', !has);
-  $('file').classList.toggle('hidden', !has);
+  document.querySelector('.w-bar').classList.toggle('empty', !has && !cleared);
+  $('writeHint').classList.toggle('gone', has);
 }
+let cleared = null; // last cleared page, so Undo can bring it back
 
 function drawLive(predicted) {
   lctx.clearRect(0, 0, innerWidth, innerHeight);
@@ -137,6 +143,7 @@ function startStroke(e) {
   live = { id: e.pointerId, type: e.pointerType, s: { w: BASE_WIDTH, pts: [] } };
   addPoint(e);
   drawLive();
+  $('writeHint').classList.add('gone');
 }
 
 function commitStroke() {
@@ -148,8 +155,8 @@ function commitStroke() {
   }
   live = null;
   drawLive();
-  $('undo').classList.remove('hidden');
-  $('file').classList.remove('hidden');
+  document.querySelector('.w-bar').classList.toggle('empty', !strokes.length);
+  $('writeHint').classList.toggle('gone', !!strokes.length);
 }
 
 paper.addEventListener('pointerdown', e => {
@@ -211,7 +218,16 @@ function spread() {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
 }
 
-$('undo').onclick = () => { strokes.pop(); redrawPaper(); };
+$('undo').onclick = () => {
+  if (strokes.length) strokes.pop();
+  else if (cleared) { strokes = cleared; cleared = null; }
+  redrawPaper();
+};
+$('clearPage').onclick = () => {
+  if (!strokes.length) return;
+  cleared = strokes; strokes = []; redrawPaper();
+  toast('page cleared · undo brings it back');
+};
 
 $('file').onclick = async () => {
   if (!strokes.length) return;
@@ -223,7 +239,7 @@ $('file').onclick = async () => {
   };
   try { await db.putNote(note); }
   catch (e) { console.error(e); toast(`couldn't save · ${saveError(e)}`, 5000); return; } // the ink stays on the page
-  notes.push(note);
+  notes.push(note); cleared = null;
   // Let the page clear with a small exhale.
   paper.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.96) translateY(-12px)' }],
     { duration: 380, easing: 'ease-in' }).onfinish = () => { strokes = []; redrawPaper(); };
@@ -332,16 +348,46 @@ function fitMap() {
   web.kick();
 }
 
+// Sorted thoughts show as clean text cards in their own words; unsorted handwriting shows as ink.
+const asCard = n => !!(n.text || '').trim() && (n.status === 'done' || n.kind === 'text');
+
 function nodeSize(n) {
-  const s = NODE_W / Math.max(n.w, n.h);
-  return [n.w * s, n.h * s];
+  if (asCard(n)) { const c = sprite(n); return [NODE_W, NODE_W * c.height / c.width]; }
+  const s = NODE_W / Math.max(n.w || 1, n.h || 1);
+  return [(n.w || 1) * s, (n.h || 1) * s];
+}
+
+function cardSprite(n) {
+  const S = 2, W = NODE_W * S, pad = 14 * S, lh = 19 * S, maxLines = 4;
+  const m = document.createElement('canvas').getContext('2d');
+  m.font = `${13 * S}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+  const words = String(n.text).replace(/\s+/g, ' ').trim().split(' ');
+  const lines = []; let line = '', indent = 12 * S;
+  for (const w of words) {
+    const t = line ? line + ' ' + w : w;
+    if (m.measureText(t).width > W - pad * 2 - (lines.length ? 0 : indent) && line) { lines.push(line); line = w; if (lines.length === maxLines) break; }
+    else line = t;
+  }
+  if (lines.length < maxLines && line) lines.push(line);
+  else if (lines.length === maxLines) lines[maxLines - 1] = lines[maxLines - 1].replace(/\s*\S*$/, '') + '…';
+  const H = pad * 2 + lines.length * lh - 4 * S;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'), dk = isDark();
+  x.fillStyle = dk ? '#232326' : '#ffffff';
+  x.strokeStyle = dk ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.07)'; x.lineWidth = 1.5;
+  x.beginPath(); x.roundRect(1, 1, W - 2, H - 2, 14 * S); x.fill(); x.stroke();
+  x.fillStyle = clusterColor(n.cluster);
+  x.beginPath(); x.arc(pad + 3 * S, pad + 7 * S, 3.5 * S, 0, Math.PI * 2); x.fill();
+  x.font = m.font; x.fillStyle = dk ? '#ecebe6' : '#1d1d1f'; x.textBaseline = 'top';
+  lines.forEach((l, i) => x.fillText(l, pad + (i ? 0 : indent), pad + i * lh));
+  return c;
 }
 
 function sprite(n) {
   const theme = isDark() ? 'd' : 'l';
   if (web.spriteTheme !== theme) { web.sprites.clear(); web.spriteTheme = theme; }
   let c = web.sprites.get(n.id);
-  if (!c) { c = drawNote(n, { maxW: 360, maxH: 360, color: inkColor() }); web.sprites.set(n.id, c); }
+  if (!c) { c = asCard(n) ? cardSprite(n) : drawNote(n, { maxW: 360, maxH: 360, color: inkColor() }); web.sprites.set(n.id, c); }
   return c;
 }
 
@@ -515,23 +561,25 @@ function draw() {
       mctx.beginPath(); mctx.arc(n.x, n.y, 7 / k * 0.6, 0, Math.PI * 2); mctx.fill();
     } else {
       mctx.drawImage(sprite(n), n.x - w / 2, n.y - h / 2, w, h);
-      mctx.fillStyle = clusterColor(n.cluster);
-      mctx.beginPath(); mctx.arc(n.x - w / 2 - 6, n.y - h / 2 + 8, 3, 0, Math.PI * 2); mctx.fill();
+      if (!asCard(n)) {
+        mctx.fillStyle = clusterColor(n.cluster);
+        mctx.beginPath(); mctx.arc(n.x - w / 2 - 6, n.y - h / 2 + 8, 3, 0, Math.PI * 2); mctx.fill();
+      }
       if (n === sel) {
-        mctx.strokeStyle = clusterColor(n.cluster); mctx.globalAlpha = 0.5; mctx.lineWidth = 1 / k;
-        mctx.beginPath(); mctx.roundRect(n.x - w / 2 - 14, n.y - h / 2 - 8, w + 22, h + 16, 12); mctx.stroke();
+        mctx.strokeStyle = '#0A84FF'; mctx.globalAlpha = 0.9; mctx.lineWidth = 2 / Math.max(k, .5);
+        mctx.beginPath(); mctx.roundRect(n.x - w / 2 - 4, n.y - h / 2 - 4, w + 8, h + 8, 16); mctx.stroke();
       }
     }
   }
 
   // Cluster names float above their groups
   mctx.globalAlpha = sel || web.query ? 0.35 : 0.85;
-  const fs = Math.max(13, 13 / k);
-  mctx.font = `500 ${fs}px -apple-system, system-ui, sans-serif`;
+  const fs = Math.max(15, 15 / k);
+  mctx.font = `600 ${fs}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
   mctx.textAlign = 'center';
   for (const [name, c] of clusterCentres()) {
     mctx.fillStyle = clusterColor(name);
-    mctx.fillText(name.toUpperCase().split('').join(' '), c.x, (far ? c.y - 20 / k : c.top - 26));
+    mctx.fillText(name, c.x, (far ? c.y - 20 / k : c.top - 20));
   }
   mctx.globalAlpha = 1;
   $('empty').classList.toggle('hidden', notes.length > 0);
@@ -629,7 +677,11 @@ function showWeb(area) {
   }
   web.heat(0.3);
 }
-function showWrite() { closeSheets(); showView('write'); }
+function showWrite() {
+  closeSheets(); showView('write');
+  const src = settings.source || '';
+  $('writeSrc').hidden = !src; $('writeSrc').textContent = src;
+}
 $('toWeb').onclick = showHome;
 $('toWrite').onclick = showHome;
 
@@ -643,10 +695,15 @@ $('search').addEventListener('keydown', e => {
 
 function openSheet(n) {
   web.selected = n; web.kick();
-  const ink = $('sheetInk');
-  drawNote(n, { maxW: 1100, maxH: 520, color: inkColor(), canvas: ink });
-  ink.style.aspectRatio = `${ink.width} / ${ink.height}`;
-  $('sheetText').textContent = n.status === 'pending' ? '' : n.text;
+  const ink = $('sheetInk'), toggle = $('sheetInkToggle');
+  const hasText = asCard(n), isInk = n.kind !== 'text';
+  if (isInk) { drawNote(n, { maxW: 1100, maxH: 520, color: inkColor(), canvas: ink }); ink.style.aspectRatio = `${ink.width} / ${ink.height}`; }
+  $('sheetText').textContent = hasText ? n.text : '';
+  ink.hidden = !(isInk && !hasText);
+  toggle.hidden = !(isInk && hasText);
+  toggle.textContent = 'Show handwriting';
+  toggle.onclick = () => { ink.hidden = !ink.hidden; toggle.textContent = ink.hidden ? 'Show handwriting' : 'Hide handwriting'; };
+  $('sheetSource').textContent = n.status === 'pending' ? 'Loom will read this shortly.' : (n.source ? `From ${n.source}` : '');
   const chip = $('sheetCluster');
   chip.textContent = n.cluster || (n.status === 'pending' ? 'not sorted yet' : '');
   chip.style.background = n.cluster ? clusterColor(n.cluster) + '22' : 'transparent';
@@ -659,7 +716,7 @@ function openSheet(n) {
     const h = document.createElement('h3'); h.textContent = 'Connected'; box.append(h);
     for (const c of conns) {
       const b = document.createElement('button'); b.className = 'lk';
-      const t = document.createElement('b'); t.textContent = c.other.summary || 'a thought';
+      const t = document.createElement('b'); t.textContent = (c.other.text || '').replace(/\s+/g, ' ').slice(0, 90) || 'A thought';
       const r = document.createElement('span'); r.textContent = c.reason;
       b.append(t, r);
       b.onclick = () => { focusNote(c.other); openSheet(c.other); };
@@ -667,11 +724,11 @@ function openSheet(n) {
     }
   }
   const del = $('sheetDelete');
-  del.textContent = 'delete'; delete del.dataset.armed;
+  del.textContent = 'Delete'; delete del.dataset.armed;
   del.onclick = async () => {
     if (!del.dataset.armed) {
-      del.dataset.armed = '1'; del.textContent = 'tap again to delete for good';
-      setTimeout(() => { delete del.dataset.armed; del.textContent = 'delete'; }, 4000);
+      del.dataset.armed = '1'; del.textContent = 'Tap again to delete for good';
+      setTimeout(() => { delete del.dataset.armed; del.textContent = 'Delete'; }, 4000);
       return;
     }
     notes = notes.filter(m => m !== n);
@@ -792,7 +849,8 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     settings: () => settings,
     saveSettings: async patch => { settings = { ...settings, ...patch }; await db.set('settings', settings); },
     apiKey: () => settings.apiKey,
-    isDark,
+    isDark: systemDark,
+    onAppearance: () => retheme(),
     addTextNote,
     saveError,
     showHome, showWrite, showWeb,
@@ -800,6 +858,7 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     openSettings: () => $('menu').onclick(),
     toast,
   });
+  retheme(); // paper, ink and cards follow the Appearance setting
 
   // Live updates: what you write on one device appears on the others that are open.
   let redraw = 0;

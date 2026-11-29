@@ -83,7 +83,7 @@ export function drawStroke(ctx, s, extra) {
     const ax = pts[i][0] - pts[i - 1][0], ay = pts[i][1] - pts[i - 1][1];
     const bx = pts[i + 1][0] - pts[i][0], by = pts[i + 1][1] - pts[i][1];
     if (ax * bx + ay * by < 0) {
-      ctx.beginPath(); ctx.arc(pts[i][0], pts[i][1], rs[i], 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(pts[i][0], pts[i][1], rs[i] * 0.82, 0, Math.PI * 2); ctx.fill();
     }
   }
 }

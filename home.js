@@ -82,6 +82,8 @@ function paintWall() {
   const lightWall = (kind === 'paper' || kind === 'bloom' || kind === 'plain') && !dk;
   $('home').classList.toggle('dk', dk);
   $('home').classList.toggle('lt', !dk);
+  document.body.classList.toggle('dk', dk);
+  document.body.classList.toggle('lt', !dk);
   $('home').classList.toggle('wall-light', lightWall);
 }
 
@@ -293,7 +295,9 @@ async function showRep() {
     $('repProgress').textContent = '';
     return;
   }
-  $('repProgress').textContent = `${s.i + 1} of ${s.queue.length}`;
+  const dots = $('repProgress'); dots.innerHTML = ''; dots.className = 'rep-dots';
+  s.queue.forEach((_, k) => dots.append(el('i', k < s.i ? 'done' : k === s.i ? 'on' : '')));
+  dots.setAttribute('aria-label', `Rep ${s.i + 1} of ${s.queue.length}`);
   const rung = n.rung || 1, rgb = areaRGB(n.cluster);
   const kick = el('p', 'rep-kicker');
   const chip = el('span', 'rep-chip', `${RUNGS[rung - 1]} · ${n.cluster || 'Unsorted'}`); chip.style.color = `rgb(${rgb})`; chip.style.background = `rgba(${rgb},.16)`;
@@ -351,10 +355,16 @@ async function reflect(n, question, answer) {
 
   const then = el('div', 'rep-block');
   then.append(el('p', 'rep-label s2', `What you wrote on ${new Date(n.created).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`));
-  if (n.kind === 'text') then.append(el('p', 'rep-text', n.text));
-  else {
+  if (n.text) then.append(el('p', 'rep-text', n.text));
+  if (n.kind !== 'text') {
     const cv = renderNote(n, { maxW: 900, maxH: 360, color: getComputedStyle($('home')).getPropertyValue('--g-ink').trim() || '#f5f5f7' });
-    cv.className = 'rep-ink'; then.append(cv);
+    cv.className = 'rep-ink'; cv.hidden = !!n.text;
+    if (n.text) {
+      const t = el('button', 'link-btn', 'Show handwriting');
+      t.onclick = () => { cv.hidden = !cv.hidden; t.textContent = cv.hidden ? 'Show handwriting' : 'Hide handwriting'; };
+      then.append(t);
+    }
+    then.append(cv);
   }
   body.append(then);
 
@@ -519,7 +529,7 @@ export async function initHome(c) {
   };
   $('wallFile').onchange = e => { const f = e.target.files[0]; if (f) setWallFromFile(f).catch(() => ctx.toast('couldn\'t use that image')); e.target.value = ''; };
   for (const b of document.querySelectorAll('[data-look]')) b.onclick = async () => {
-    await ctx.saveSettings({ appearance: b.dataset.look }); paintWall(); renderGrid(); syncSettingsUI();
+    await ctx.saveSettings({ appearance: b.dataset.look }); paintWall(); renderGrid(); syncSettingsUI(); ctx.onAppearance?.();
   };
   if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage();
   paintWall(); syncSettingsUI(); refresh(); renderGap(); renderHard();
