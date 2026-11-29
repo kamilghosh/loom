@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { BASE_WIDTH, drawSegment, drawTail, drawDot, drawStroke, setupInk, normalize, renderNote } from './ink.js';
+import { BASE_WIDTH, drawStroke, setupInk, normalize, renderNote } from './ink.js';
 import { fileNote, reweave } from './ai.js';
 
 const $ = id => document.getElementById(id);
@@ -41,20 +41,28 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 
 const paper = $('paper');
 const pctx = paper.getContext('2d');
+// The stroke being written lives on its own layer and is redrawn whole on every
+// Pencil sample, so it is always one smooth shape. On lift it is stamped onto the page.
+const liveCanvas = $('live');
+const lctx = liveCanvas.getContext('2d', { desynchronized: true });
 let strokes = [];
-let live = null; // stroke being drawn
+let live = null; // { id, type, s }
 const touches = new Map();
 let pinchStart = 0;
+let penSeen = false;    // once the Pencil shows up, fingers and palms never draw
+let lastPenAt = 0;
 
 function fitPaper() {
   const d = DPR();
-  paper.width = innerWidth * d; paper.height = innerHeight * d;
-  pctx.setTransform(d, 0, 0, d, 0, 0);
+  for (const [c, x] of [[paper, pctx], [liveCanvas, lctx]]) {
+    c.width = innerWidth * d; c.height = innerHeight * d;
+    x.setTransform(d, 0, 0, d, 0, 0);
+  }
   redrawPaper();
 }
 
 function redrawPaper() {
-  pctx.clearRect(0, 0, paper.width, paper.height);
+  pctx.clearRect(0, 0, innerWidth, innerHeight);
   setupInk(pctx, inkColor());
   strokes.forEach(s => drawStroke(pctx, s));
   const has = strokes.length > 0;
@@ -62,23 +70,55 @@ function redrawPaper() {
   $('file').classList.toggle('hidden', !has);
 }
 
-function canDraw(e) {
-  return e.pointerType === 'pen' || e.pointerType === 'mouse' || (e.pointerType === 'touch' && settings.fingerDraw);
+function drawLive(predicted) {
+  lctx.clearRect(0, 0, innerWidth, innerHeight);
+  if (!live) return;
+  setupInk(lctx, inkColor());
+  drawStroke(lctx, live.s, predicted);
 }
 
-function pressure(e) {
-  if (e.pointerType === 'pen') return e.pressure || 0.5;
-  return 0.45;
+function canDraw(e) {
+  if (e.pointerType === 'pen' || e.pointerType === 'mouse') return true;
+  return e.pointerType === 'touch' && settings.fingerDraw && !penSeen;
+}
+
+const pressure = e => (e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.35) : 0.4);
+
+function addPoint(ev) {
+  const pts = live.s.pts, last = pts[pts.length - 1];
+  const x = ev.clientX, y = ev.clientY;
+  if (last && Math.hypot(x - last[0], y - last[1]) < 0.35) { last[2] = Math.max(last[2], pressure(ev)); return; }
+  pts.push([x, y, pressure(ev)]);
+}
+
+function startStroke(e) {
+  try { paper.setPointerCapture(e.pointerId); } catch {}
+  live = { id: e.pointerId, type: e.pointerType, s: { w: BASE_WIDTH, pts: [] } };
+  addPoint(e);
+  drawLive();
+}
+
+function commitStroke() {
+  if (!live) return;
+  if (live.s.pts.length) {
+    strokes.push(live.s);
+    setupInk(pctx, inkColor());
+    drawStroke(pctx, live.s);
+  }
+  live = null;
+  drawLive();
+  $('undo').classList.remove('hidden');
+  $('file').classList.remove('hidden');
 }
 
 paper.addEventListener('pointerdown', e => {
-  if (canDraw(e) && !live) {
-    paper.setPointerCapture(e.pointerId);
-    live = { id: e.pointerId, s: { w: BASE_WIDTH, pts: [[e.clientX, e.clientY, pressure(e)]] } };
-    setupInk(pctx, inkColor());
-    drawDot(pctx, live.s.pts[0], live.s.w);
-    return;
+  if (e.pointerType === 'pen') {
+    penSeen = true; lastPenAt = performance.now();
+    // The Pencil always wins: a palm or finger stroke already in progress is thrown away.
+    if (live && live.type !== 'pen') { live = null; drawLive(); }
+    touches.clear(); pinchStart = 0;
   }
+  if (canDraw(e) && !live) { startStroke(e); return; }
   if (e.pointerType === 'touch') {
     touches.set(e.pointerId, [e.clientX, e.clientY]);
     if (touches.size === 2) pinchStart = spread();
@@ -87,38 +127,43 @@ paper.addEventListener('pointerdown', e => {
 
 paper.addEventListener('pointermove', e => {
   if (live && e.pointerId === live.id) {
-    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-    const pts = live.s.pts;
-    for (const ev of (evs.length ? evs : [e])) {
-      const last = pts[pts.length - 1];
-      const p = last[2] * 0.6 + pressure(ev) * 0.4; // smooth pressure
-      if (Math.hypot(ev.clientX - last[0], ev.clientY - last[1]) < 0.8) continue;
-      pts.push([ev.clientX, ev.clientY, p]);
-      drawSegment(pctx, pts, pts.length - 1, live.s.w);
-    }
+    const evs = e.getCoalescedEvents?.() || [];
+    (evs.length ? evs : [e]).forEach(addPoint);
+    // Draw a few predicted samples ahead of the nib to hide latency (they are not kept).
+    const pred = (e.getPredictedEvents?.() || []).slice(0, 3).map(p => [p.clientX, p.clientY, pressure(p)]);
+    drawLive(pred);
+    if (live.type === 'pen') lastPenAt = performance.now();
     return;
   }
   if (touches.has(e.pointerId)) {
     touches.set(e.pointerId, [e.clientX, e.clientY]);
-    // Pinch in on the page = step back to see the web.
-    if (touches.size === 2 && pinchStart && spread() < pinchStart * 0.62) {
+    // Pinch in on the page = step back to see the web. Never while the Pencil is in use.
+    const quiet = performance.now() - lastPenAt > 600;
+    if (quiet && !live && touches.size === 2 && pinchStart && spread() < pinchStart * 0.62) {
       touches.clear(); pinchStart = 0; showWeb();
     }
   }
 });
 
-function endStroke(e) {
+function endPointer(e) {
   if (live && e.pointerId === live.id) {
-    drawTail(pctx, live.s.pts, live.s.w);
-    strokes.push(live.s);
-    live = null;
-    redrawPaper();
+    if (e.type === 'pointerup') addPoint(e);
+    commitStroke();
   }
   touches.delete(e.pointerId);
   if (touches.size < 2) pinchStart = 0;
 }
-paper.addEventListener('pointerup', endStroke);
-paper.addEventListener('pointercancel', endStroke);
+paper.addEventListener('pointerup', endPointer);
+paper.addEventListener('pointercancel', endPointer);
+paper.addEventListener('lostpointercapture', endPointer);
+
+// iPadOS Safari otherwise claims Pencil drags for text selection, Scribble and the
+// magnifier, and cancels the stroke a few pixels in. Owning every touch on the page stops that.
+for (const t of ['touchstart', 'touchmove', 'touchend']) {
+  paper.addEventListener(t, ev => ev.preventDefault(), { passive: false });
+}
+document.addEventListener('gesturestart', ev => ev.preventDefault());
+document.addEventListener('dblclick', ev => ev.preventDefault(), { passive: false });
 
 function spread() {
   const [a, b] = [...touches.values()];
