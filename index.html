@@ -61,12 +61,14 @@
 <div id="settings" class="sheet hidden" role="dialog">
   <div class="sheet-card">
     <h2>Loom</h2>
-    <label class="field">Anthropic API key
+    <p id="engineNote" class="small"></p>
+    <label id="keyField" class="field">Anthropic API key
       <input id="apiKey" type="password" placeholder="sk-ant-..." autocomplete="off">
       <small>Stays on this iPad. Used to read your handwriting and connect thoughts.</small>
     </label>
     <label class="toggle"><input id="fingerDraw" type="checkbox"> Write with finger too</label>
     <div class="row">
+      <button id="sortNow" class="quiet hidden">Sort waiting thoughts</button>
       <button id="reweave" class="quiet">Re-weave everything</button>
       <button id="exportBtn" class="quiet">Back up</button>
       <label class="quiet filebtn">Restore<input id="importFile" type="file" accept="application/json"></label>

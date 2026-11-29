@@ -1,9 +1,16 @@
-import { db } from './db.js';
+import { db, initStorage } from './db.js';
 import { BASE_WIDTH, drawStroke, setupInk, normalize, renderNote } from './ink.js';
-import { fileNote, reweave } from './ai.js';
+import { fileNote, reweave, claudeSampler } from './ai.js';
 
 const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)');
+// claude.ai can force a theme with data-theme; otherwise follow the system.
+const isDark = () => {
+  const t = document.documentElement.dataset.theme;
+  return t ? t === 'dark' : dark.matches;
+};
+let engine = 'key'; // 'claude' inside a claude.ai page (uses the viewer's plan), else 'key'
+let claudeBlocked = false;
 const inkColor = () => getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
 const DPR = () => window.devicePixelRatio || 1;
 
@@ -16,10 +23,10 @@ const PALETTE_L = ['#c0703f', '#4f7f6b', '#5d6fa8', '#a8576f', '#8b7a3c', '#3f85
 const PALETTE_D = ['#e39a6c', '#7fb79d', '#93a5dc', '#d98ba2', '#c9b46e', '#6fbccc', '#b393d6', '#cf9e80'];
 let clusterOrder = [];
 function clusterColor(name) {
-  if (!name) return dark.matches ? '#6b6964' : '#b5b2aa';
+  if (!name) return isDark() ? '#6b6964' : '#b5b2aa';
   let i = clusterOrder.indexOf(name);
   if (i < 0) { let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0; i = h; }
-  const p = dark.matches ? PALETTE_D : PALETTE_L;
+  const p = isDark() ? PALETTE_D : PALETTE_L;
   return p[i % p.length];
 }
 
@@ -196,8 +203,12 @@ $('file').onclick = async () => {
 let processing = false;
 async function processQueue() {
   if (processing) return;
-  if (!settings.apiKey) {
+  if (engine === 'key' && !settings.apiKey) {
     if (notes.some(n => n.status === 'pending')) toast('kept · add an API key to sort it');
+    return;
+  }
+  if (engine === 'claude' && claudeBlocked) {
+    toast('kept · allow Claude in this page to sort it');
     return;
   }
   processing = true;
@@ -214,14 +225,20 @@ async function processQueue() {
         toast(`${out.cluster}${extra}`);
       } catch (err) {
         console.error(err);
-        toast(navigator.onLine ? `couldn't sort yet · ${err.message?.slice(0, 60) || 'error'}` : 'kept · will sort when online');
+        const code = err.code;
+        if (['not_granted', 'sampling_disabled', 'not_declared', 'capability_disabled', 'capability_removed', 'images_unavailable'].includes(code)) {
+          claudeBlocked = true;
+          toast(code === 'not_granted' ? 'kept · allow Claude in this page to sort it' : 'kept · Claude can\'t read images here');
+        } else if (code === 'rate_limited') toast('kept · Claude is busy, try again later');
+        else if (code === 'session_expired') toast('kept · sign in to Claude again');
+        else toast(navigator.onLine ? `couldn't sort yet · ${err.message?.slice(0, 60) || 'error'}` : 'kept · will sort when online');
         break;
       }
     }
   } finally { processing = false; }
 }
-addEventListener('online', processQueue);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) processQueue(); });
+addEventListener('online', () => { if (engine === 'key') processQueue(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && engine === 'key') processQueue(); });
 
 // Drop a freshly sorted note beside its cluster or its strongest link.
 function placeNear(note) {
@@ -259,7 +276,7 @@ function nodeSize(n) {
 }
 
 function sprite(n) {
-  const theme = dark.matches ? 'd' : 'l';
+  const theme = isDark() ? 'd' : 'l';
   if (web.spriteTheme !== theme) { web.sprites.clear(); web.spriteTheme = theme; }
   let c = web.sprites.get(n.id);
   if (!c) { c = renderNote(n, { maxW: 360, maxH: 360, color: inkColor() }); web.sprites.set(n.id, c); }
@@ -586,8 +603,14 @@ function openSheet(n) {
       box.append(b);
     }
   }
-  $('sheetDelete').onclick = async () => {
-    if (!confirm('Delete this thought? This cannot be undone.')) return;
+  const del = $('sheetDelete');
+  del.textContent = 'delete'; delete del.dataset.armed;
+  del.onclick = async () => {
+    if (!del.dataset.armed) {
+      del.dataset.armed = '1'; del.textContent = 'tap again to delete for good';
+      setTimeout(() => { delete del.dataset.armed; del.textContent = 'delete'; }, 4000);
+      return;
+    }
     notes = notes.filter(m => m !== n);
     notes.forEach(m => { m.links = (m.links || []).filter(l => l.id !== n.id); });
     await db.deleteNote(n.id); await db.putNotes(notes.map(({ vx, vy, ...m }) => m));
@@ -609,7 +632,9 @@ for (const id of ['sheet', 'settings']) $(id).addEventListener('click', e => { i
 $('menu').onclick = () => {
   $('apiKey').value = settings.apiKey;
   $('fingerDraw').checked = settings.fingerDraw;
-  $('status').textContent = `${notes.length} thoughts · ${notes.filter(n => n.status === 'pending').length} waiting to be sorted`;
+  const waiting = notes.filter(n => n.status === 'pending').length;
+  $('status').textContent = `${notes.length} thoughts · ${waiting} waiting to be sorted`;
+  $('sortNow').classList.toggle('hidden', !waiting);
   $('settings').classList.remove('hidden');
 };
 $('apiKey').addEventListener('change', async e => {
@@ -619,8 +644,10 @@ $('apiKey').addEventListener('change', async e => {
 });
 $('fingerDraw').addEventListener('change', async e => { settings.fingerDraw = e.target.checked; await db.set('settings', settings); });
 
+$('sortNow').onclick = () => { claudeBlocked = false; closeSheets(); processQueue(); };
+
 $('reweave').onclick = async () => {
-  if (!settings.apiKey) { $('status').textContent = 'Add an API key first.'; return; }
+  if (engine === 'key' && !settings.apiKey) { $('status').textContent = 'Add an API key first.'; return; }
   if (notes.filter(n => n.status === 'done').length < 3) { $('status').textContent = 'Write a few more thoughts first.'; return; }
   $('status').textContent = 'Re-weaving… this can take a minute.';
   try {
@@ -642,12 +669,19 @@ $('reweave').onclick = async () => {
   }
 };
 
-$('exportBtn').onclick = () => {
+$('exportBtn').onclick = async () => {
   const data = JSON.stringify({ app: 'loom', version: 1, exported: new Date().toISOString(),
     notes: notes.map(({ vx, vy, ...n }) => n) });
+  const filename = `loom-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const downloads = window.claude?.use ? await window.claude.use('downloads').catch(() => null) : null;
+  if (downloads) {
+    try { await downloads.save({ filename, data: new Blob([data], { type: 'application/json' }) }); $('status').textContent = 'Backup saved.'; }
+    catch { $('status').textContent = 'Backup not saved.'; }
+    return;
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
-  a.download = `loom-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
@@ -668,12 +702,21 @@ $('importFile').addEventListener('change', async e => {
 // ---------- boot ----------
 
 addEventListener('resize', () => { fitPaper(); fitMap(); });
-dark.addEventListener('change', () => { redrawPaper(); web.sprites.clear(); web.kick(); });
+const retheme = () => { redrawPaper(); web.sprites.clear(); web.kick(); };
+dark.addEventListener('change', retheme);
+new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
 (async () => {
-  settings = { ...settings, ...(await db.get('settings')) };
+  fitPaper(); fitMap();
+  await initStorage();
+  if (await claudeSampler()) {
+    engine = 'claude';
+    $('keyField').classList.add('hidden');
+    $('engineNote').textContent = 'Sorted by Claude on your plan. Your notes are kept privately in your Claude account.';
+  }
+  settings = { ...settings, ...(await db.get('settings').catch(() => null)) };
   notes = (await db.allNotes()).sort((a, b) => a.created - b.created);
   fitPaper(); fitMap(); updateCount();
-  processQueue();
-  if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (engine === 'key') processQueue();
+  if (!window.claude && 'serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

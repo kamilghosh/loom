@@ -7,10 +7,10 @@
   --shadow: 0 10px 40px rgba(0, 0, 0, .10);
   --danger: #b4483c;
   font-family: -apple-system, "SF Pro Text", system-ui, sans-serif;
-  color-scheme: light dark;
+  color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --paper: #151514;
     --ink: #ecebe6;
     --soft: #8f8c84;
@@ -18,8 +18,20 @@
     --card: #1e1e1c;
     --shadow: 0 10px 40px rgba(0, 0, 0, .5);
     --danger: #e07a6c;
+    color-scheme: dark;
   }
 }
+:root[data-theme="dark"] {
+    --paper: #151514;
+    --ink: #ecebe6;
+    --soft: #8f8c84;
+    --line: rgba(236, 235, 230, .12);
+    --card: #1e1e1c;
+    --shadow: 0 10px 40px rgba(0, 0, 0, .5);
+    --danger: #e07a6c;
+    color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
