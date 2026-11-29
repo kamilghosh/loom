@@ -1,6 +1,7 @@
 import { db, initStorage } from './db.js';
 import { BASE_WIDTH, drawStroke, setupInk, normalize, renderNote } from './ink.js';
 import { fileNote, reweave, claudeSampler } from './ai.js';
+import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme } from './home.js';
 
 const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -41,6 +42,39 @@ function updateCount() {
 }
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const DAY = 864e5;
+
+// Typed thoughts are drawn as text wherever handwriting would be drawn.
+const TEXT_FONT = '17px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+function textLines(text, width = 320) {
+  const m = document.createElement('canvas').getContext('2d'); m.font = TEXT_FONT;
+  const out = [];
+  for (const para of String(text).split('\n')) {
+    let line = '';
+    for (const w of para.split(/\s+/)) {
+      const t = line ? line + ' ' + w : w;
+      if (m.measureText(t).width > width && line) { out.push(line); line = w; } else line = t;
+    }
+    out.push(line);
+  }
+  return out;
+}
+function drawNote(n, opts = {}) {
+  if (n.kind !== 'text') return renderNote(n, opts);
+  const { maxW = 600, maxH = 400, color = '#1d1d1b', bg = null, canvas } = opts;
+  const lines = textLines(n.text).slice(0, 14);
+  const W = n.w || 344, H = n.h || lines.length * 24 + 24;
+  const scale = Math.min(maxW / W, maxH / H, 2);
+  const c = canvas || document.createElement('canvas');
+  c.width = Math.ceil(W * scale); c.height = Math.ceil(H * scale);
+  const x = c.getContext('2d');
+  if (bg) { x.fillStyle = bg; x.fillRect(0, 0, c.width, c.height); }
+  x.setTransform(scale, 0, 0, scale, 0, 0);
+  x.font = TEXT_FONT; x.fillStyle = color; x.textBaseline = 'top';
+  lines.forEach((l, i) => x.fillText(l, 12, 12 + i * 24));
+  return c;
+}
+
 
 // ============================================================
 // WRITE: the blank page
@@ -147,7 +181,7 @@ paper.addEventListener('pointermove', e => {
     // Pinch in on the page = step back to see the web. Never while the Pencil is in use.
     const quiet = performance.now() - lastPenAt > 600;
     if (quiet && !live && touches.size === 2 && pinchStart && spread() < pinchStart * 0.62) {
-      touches.clear(); pinchStart = 0; showWeb();
+      touches.clear(); pinchStart = 0; showHome();
     }
   }
 });
@@ -183,7 +217,8 @@ $('file').onclick = async () => {
   if (!strokes.length) return;
   const n = normalize(strokes);
   const note = {
-    id: uid(), created: Date.now(), strokes: n.strokes, w: n.w, h: n.h,
+    id: uid(), created: Date.now(), kind: 'ink', strokes: n.strokes, w: n.w, h: n.h,
+    source: settings.source || '', rung: 1, due: null, reps: [],
     status: 'pending', text: '', summary: '', cluster: '', links: [],
   };
   notes.push(note);
@@ -193,8 +228,24 @@ $('file').onclick = async () => {
     { duration: 380, easing: 'ease-in' }).onfinish = () => { strokes = []; redrawPaper(); };
   updateCount();
   web.dirty = true;
+  toast('kept');
   processQueue();
 };
+
+async function addTextNote(text) {
+  const lines = textLines(text).slice(0, 14);
+  const note = {
+    id: uid(), created: Date.now(), kind: 'text', strokes: [], w: 344, h: lines.length * 24 + 24,
+    source: settings.source || '', rung: 1, due: null, reps: [],
+    status: 'pending', text, summary: '', cluster: '', links: [],
+  };
+  notes.push(note);
+  await db.putNote(note);
+  updateCount();
+  web.dirty = true;
+  toast('kept');
+  processQueue();
+}
 
 // ============================================================
 // AI queue: file pending notes one at a time
@@ -218,9 +269,11 @@ async function processQueue() {
         const others = notes.filter(n => n.id !== note.id);
         const out = await fileNote(settings.apiKey, note, others);
         Object.assign(note, { text: out.text, summary: out.summary, cluster: out.cluster, links: out.links, status: 'done' });
+        if (!note.rung) note.rung = 1;
+        if (!note.due) note.due = note.created + DAY;
         placeNear(note);
         await db.putNote(note);
-        web.dirty = true; web.heat(0.6);
+        web.dirty = true; web.heat(0.6); refreshHome();
         const extra = out.links.length ? ` · ${out.links.length} link${out.links.length > 1 ? 's' : ''}` : '';
         toast(`${out.cluster}${extra}`);
       } catch (err) {
@@ -279,7 +332,7 @@ function sprite(n) {
   const theme = isDark() ? 'd' : 'l';
   if (web.spriteTheme !== theme) { web.sprites.clear(); web.spriteTheme = theme; }
   let c = web.sprites.get(n.id);
-  if (!c) { c = renderNote(n, { maxW: 360, maxH: 360, color: inkColor() }); web.sprites.set(n.id, c); }
+  if (!c) { c = drawNote(n, { maxW: 360, maxH: 360, color: inkColor() }); web.sprites.set(n.id, c); }
   return c;
 }
 
@@ -551,9 +604,14 @@ map.addEventListener('wheel', e => {
 
 // ---------- view switching ----------
 
-function showWeb() {
-  $('write').classList.remove('active');
-  $('web').classList.add('active');
+function showView(id) {
+  for (const v of document.querySelectorAll('.view')) v.classList.toggle('active', v.id === id);
+}
+function showHome() { closeSheets(); showView('home'); refreshHome(); }
+function showWeb(area) {
+  closeSheets();
+  showView('web');
+  if (typeof area === 'string') { $('search').value = area; web.query = area.toLowerCase(); }
   if (web.dirty) rebuild();
   if (!web.fitted) {
     // First visit: let the layout settle invisibly, then frame it.
@@ -562,13 +620,9 @@ function showWeb() {
   }
   web.heat(0.3);
 }
-function showWrite() {
-  closeSheets();
-  $('web').classList.remove('active');
-  $('write').classList.add('active');
-}
-$('toWeb').onclick = showWeb;
-$('toWrite').onclick = showWrite;
+function showWrite() { closeSheets(); showView('write'); }
+$('toWeb').onclick = showHome;
+$('toWrite').onclick = showHome;
 
 $('search').addEventListener('input', e => { web.query = e.target.value.trim().toLowerCase(); web.selected = null; web.kick(); });
 $('search').addEventListener('keydown', e => {
@@ -581,7 +635,7 @@ $('search').addEventListener('keydown', e => {
 function openSheet(n) {
   web.selected = n; web.kick();
   const ink = $('sheetInk');
-  renderNote(n, { maxW: 1100, maxH: 520, color: inkColor(), canvas: ink });
+  drawNote(n, { maxW: 1100, maxH: 520, color: inkColor(), canvas: ink });
   ink.style.aspectRatio = `${ink.width} / ${ink.height}`;
   $('sheetText').textContent = n.status === 'pending' ? '' : n.text;
   const chip = $('sheetCluster');
@@ -633,6 +687,8 @@ $('menu').onclick = () => {
   $('apiKey').value = settings.apiKey;
   $('fingerDraw').checked = settings.fingerDraw;
   const waiting = notes.filter(n => n.status === 'pending').length;
+  for (const b of document.querySelectorAll('[data-wall]')) b.classList.toggle('on', b.dataset.wall === (settings.wallpaper || 'bloom'));
+  for (const b of document.querySelectorAll('[data-look]')) b.classList.toggle('on', b.dataset.look === (settings.appearance || 'auto'));
   $('status').textContent = `${notes.length} thoughts · ${waiting} waiting to be sorted`;
   $('sortNow').classList.toggle('hidden', !waiting);
   $('settings').classList.remove('hidden');
@@ -701,8 +757,8 @@ $('importFile').addEventListener('change', async e => {
 
 // ---------- boot ----------
 
-addEventListener('resize', () => { fitPaper(); fitMap(); });
-const retheme = () => { redrawPaper(); web.sprites.clear(); web.kick(); };
+addEventListener('resize', () => { fitPaper(); fitMap(); homeResize(); });
+const retheme = () => { redrawPaper(); web.sprites.clear(); web.kick(); homeTheme(); };
 dark.addEventListener('change', retheme);
 new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
@@ -716,7 +772,24 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
   }
   settings = { ...settings, ...(await db.get('settings').catch(() => null)) };
   notes = (await db.allNotes()).sort((a, b) => a.created - b.created);
+  for (const n of notes) { // older notes predate the ladder
+    n.kind ||= 'ink'; n.reps ||= [];
+    if (n.status === 'done') { n.rung ||= 1; n.due ||= n.created + DAY; }
+  }
   fitPaper(); fitMap(); updateCount();
+  await initHome({
+    notes: () => notes,
+    db,
+    settings: () => settings,
+    saveSettings: async patch => { settings = { ...settings, ...patch }; await db.set('settings', settings); },
+    apiKey: () => settings.apiKey,
+    isDark,
+    addTextNote,
+    showHome, showWrite, showWeb,
+    openSheet,
+    openSettings: () => $('menu').onclick(),
+    toast,
+  });
   if (engine === 'key') processQueue();
   if (!window.claude && 'serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

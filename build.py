@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-ORDER = ['db', 'ink', 'ai', 'app']
+ORDER = ['db', 'ink', 'ai', 'home', 'app']
 
 
 def wrap(name: str) -> str:
@@ -17,7 +17,7 @@ def wrap(name: str) -> str:
     exported = re.findall(r'^export\s+(?:async\s+)?(?:const|let|function)\s+(\w+)', src, re.M)
     src = re.sub(r'^export\s+', '', src, flags=re.M)
     src = re.sub(r"^import\s+\{([^}]*)\}\s+from\s+'\./(\w+)\.js';",
-                 lambda m: f'const {{{m.group(1)}}} = __{m.group(2)};', src, flags=re.M)
+                 lambda m: f'const {{{re.sub(r"\s+as\s+", ": ", m.group(1))}}} = __{m.group(2)};', src, flags=re.M)
     ret = f"return {{ {', '.join(exported)} }};" if exported else ''
     return f'const __{name} = (() => {{\n{src}\n{ret}\n}})();\n'
 

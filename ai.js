@@ -28,10 +28,10 @@ async function client(apiKey) {
   return clientPromise;
 }
 
-const SYSTEM = `You tend a person's lifetime notebook. They handwrite short thoughts with an Apple Pencil; you quietly organize them.
+const SYSTEM = `You tend a person's lifetime notebook. They handwrite (Apple Pencil) or type short thoughts about what they read, watch and live; you quietly organize them. You never think for them: no advice, no opinions, no summaries meant to replace their own words.
 
 For each new thought you:
-1. Transcribe the handwriting exactly (keep their wording, fix nothing but obvious letterforms). Use [?] for words you truly cannot read. If it is a sketch or diagram, describe it briefly in brackets.
+1. Transcribe the handwriting exactly (for a typed thought, return the text unchanged) (keep their wording, fix nothing but obvious letterforms). Use [?] for words you truly cannot read. If it is a sketch or diagram, describe it briefly in brackets.
 2. Write a summary of at most 8 words, in their voice, no trailing period.
 3. Put it in one cluster. Clusters are broad, durable areas of a life (e.g. "Career", "Health", "Family", "Ideas", "Money"), named in 1-2 words, Title Case. Strongly prefer an existing cluster; create a new one only when nothing fits. Keep the total number of clusters small.
 4. Link it to earlier thoughts only where there is a real, specific relationship: same goal, cause and effect, contradiction, a recurring worry, a plan and its follow-up, the same person or project. Zero links is fine. At most 5. Each reason is under 12 words and names the actual connection, not "both are about X".`;
@@ -96,23 +96,29 @@ export async function fileNote(apiKey, note, others) {
   const context = known.length
     ? `Existing clusters: ${clusters.join(', ') || 'none'}\n\nEarlier thoughts (id | date | cluster | summary | text):\n${known.map(noteLine).join('\n')}`
     : 'This is the first thought in the notebook. There is nothing to link to yet.';
-  const ask = `New thought, written ${new Date(note.created).toDateString()}. File it.`;
-  const canvas = renderNote(note, { maxW: 1400, maxH: 1400, color: '#111', bg: '#ffffff' });
+  const typed = note.kind === 'text';
+  const src = note.source ? ` It was written while consuming: ${note.source}.` : '';
+  const ask = `New thought, written ${new Date(note.created).toDateString()}.${src} File it.`;
+  const canvas = typed ? null : renderNote(note, { maxW: 1400, maxH: 1400, color: '#111', bg: '#ffffff' });
 
   let out;
   const sample = await claudeSampler();
   if (sample) {
-    const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+    const what = typed ? `The new typed thought is:\n<thought>${note.text}</thought>` : 'The attached image is the new handwritten thought.';
+    const opts = { cache: false };
+    if (!typed) opts.images = [await new Promise(r => canvas.toBlob(r, 'image/png'))];
     try {
       out = await sample.json(
-        `${SYSTEM}\n\n${context}\n\nThe attached image is the new handwritten thought. ${ask}\n\nReply with only one JSON object of this shape: ${FILE_SHAPE}`,
-        { images: [blob], cache: false },
+        `${SYSTEM}\n\n${context}\n\n${what} ${ask}\n\nReply with only one JSON object of this shape: ${FILE_SHAPE}`,
+        opts,
       );
     } catch (e) { throw samplerError(e); }
   } else {
     if (!apiKey) { const e = new Error('Add an API key to sort thoughts.'); e.code = 'no_key'; throw e; }
     const anthropic = await client(apiKey);
-    const png = canvas.toDataURL('image/png').split(',')[1];
+    const body = typed
+      ? { type: 'text', text: `The new typed thought is:\n<thought>${note.text}</thought>` }
+      : { type: 'image', source: { type: 'base64', media_type: 'image/png', data: canvas.toDataURL('image/png').split(',')[1] } };
     const msg = await anthropic.beta.messages.create({
       model: MODEL,
       max_tokens: 4000,
@@ -124,7 +130,7 @@ export async function fileNote(apiKey, note, others) {
         role: 'user',
         content: [
           { type: 'text', text: context },
-          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
+          body,
           { type: 'text', text: ask },
         ],
       }],
@@ -134,7 +140,7 @@ export async function fileNote(apiKey, note, others) {
 
   const ids = new Set(known.map(n => n.id));
   out = {
-    text: String(out?.text ?? ''),
+    text: typed ? note.text : String(out?.text ?? ''),
     summary: String(out?.summary ?? ''),
     cluster: String(out?.cluster ?? '').trim() || 'Loose',
     links: (Array.isArray(out?.links) ? out.links : [])
@@ -177,4 +183,94 @@ Step back and reorganize it:
     clusters: (Array.isArray(out?.clusters) ? out.clusters : []).map(c => ({ name: String(c?.name ?? ''), ids: (c?.ids || []).map(String) })).filter(c => c.name),
     links: (Array.isArray(out?.links) ? out.links : []).map(l => ({ a: String(l?.a), b: String(l?.b), reason: String(l?.reason ?? '') })),
   };
+}
+
+// ---------- Reps and gaps: Loom asks, it never answers ----------
+
+export const RUNGS = ['Recall', 'Explain', 'Apply', 'Stress test', 'Project'];
+
+const COACH = `You are the question-asker inside Loom, a personal notebook for deliberate learning.
+Hard rules:
+- Never summarize, explain, teach, advise or give an answer. Never write their thinking for them.
+- Only ask questions or point at gaps. There is no right or wrong; you push their thinking further.
+- Use their own words to anchor, plain language, second person, short.
+- Never give financial, medical or legal advice, even if their notes are about those topics.`;
+
+const RUNG_GUIDE = {
+  1: 'Recall: ask them to bring back, from memory, what this thought was about or what the source said. Do NOT restate the content; give only enough of a cue (topic, source, date) to know what to recall.',
+  2: 'Explain: ask them to explain the idea to a friend who knows nothing about it, in their own words.',
+  3: 'Apply: ask why this makes sense (or not) in their own life right now, specifically.',
+  4: 'Stress test: ask for the strongest argument against their view, the risks, or what they might be wrong about.',
+  5: 'Project: ask how this holds up in 2 to 5 years, or what would make them change their mind.',
+};
+
+// One JSON call through whichever engine is available.
+async function askJSON(apiKey, prompt, shape, schema, { effort = 'low' } = {}) {
+  const sample = await claudeSampler();
+  if (sample) {
+    try { return await sample.json(`${prompt}\n\nReply with only one JSON object of this shape: ${shape}`, { cache: false }); }
+    catch (e) { throw samplerError(e); }
+  }
+  if (!apiKey) { const e = new Error('Add an API key first.'); e.code = 'no_key'; throw e; }
+  const anthropic = await client(apiKey);
+  const msg = await anthropic.beta.messages.create({
+    model: MODEL, max_tokens: 2000,
+    betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+    output_config: { effort, format: { type: 'json_schema', schema } },
+    messages: [{ role: 'user', content: prompt }],
+  });
+  return readJSON(msg);
+}
+
+const noteBrief = n => `${n.source ? `Source: ${n.source}. ` : ''}Area: ${n.cluster || 'unsorted'}. Written ${new Date(n.created).toDateString()}.\nTheir words: <thought>${(n.text || '').slice(0, 1500)}</thought>`;
+
+export async function repQuestion(apiKey, note, related = []) {
+  const rung = Math.min(5, Math.max(1, note.rung || 1));
+  const past = (note.reps || []).slice(-3).map(r => `Q: ${r.q}\nTheir answer: ${r.a}`).join('\n\n');
+  const prompt = `${COACH}
+
+Write ONE question for this rung of the ladder. ${RUNG_GUIDE[rung]}
+
+The thought:
+${noteBrief(note)}
+${related.length ? `\nRelated thoughts of theirs (you may connect to one if it sharpens the question):\n${related.map(r => '- ' + (r.text || '').slice(0, 200)).join('\n')}` : ''}
+${past ? `\nTheir recent reps on this thought (ask something new):\n${past}` : ''}
+
+Keep the question under 30 words.`;
+  const out = await askJSON(apiKey, prompt, '{"question": string}', {
+    type: 'object', additionalProperties: false, required: ['question'], properties: { question: { type: 'string' } },
+  });
+  return String(out?.question || '').trim();
+}
+
+export async function repReflect(apiKey, note, question, answer) {
+  const prompt = `${COACH}
+
+They just answered a practice question about one of their own thoughts. Read the answer and point out at most two holes, gaps or unexamined assumptions, each phrased as a short question that pushes them further. Do not grade, do not praise, do not supply the missing content. If the answer is thorough, ask one question that takes it a level deeper. Under 45 words total.
+
+The thought:
+${noteBrief(note)}
+
+Question: ${question}
+Their answer: <answer>${answer.slice(0, 3000)}</answer>`;
+  const out = await askJSON(apiKey, prompt, '{"gaps": [string]}', {
+    type: 'object', additionalProperties: false, required: ['gaps'], properties: { gaps: { type: 'array', items: { type: 'string' } } },
+  });
+  return (Array.isArray(out?.gaps) ? out.gaps : []).map(String).filter(Boolean).slice(0, 2);
+}
+
+export async function findGap(apiKey, notes) {
+  const done = notes.filter(n => n.status === 'done').slice(-400);
+  const prompt = `${COACH}
+
+Here is their notebook (id | date | area | text):
+${done.map(n => `${n.id} | ${new Date(n.created).toISOString().slice(0, 10)} | ${n.cluster} | ${(n.text || '').replace(/\s+/g, ' ').slice(0, 220)}`).join('\n')}
+
+Find ONE gap in their thinking: something they keep circling but never face, a claim they never question, a contradiction between two notes, or an important angle a topic is missing. Phrase it as one direct question to them (under 35 words), and give a short label for what it's about (under 6 words). List the ids of the notes it comes from.`;
+  const out = await askJSON(apiKey, prompt, '{"question": string, "about": string, "ids": [string]}', {
+    type: 'object', additionalProperties: false, required: ['question', 'about', 'ids'],
+    properties: { question: { type: 'string' }, about: { type: 'string' }, ids: { type: 'array', items: { type: 'string' } } },
+  }, { effort: 'medium' });
+  const ok = new Set(done.map(n => n.id));
+  return { question: String(out?.question || ''), about: String(out?.about || ''), ids: (out?.ids || []).map(String).filter(i => ok.has(i)) };
 }

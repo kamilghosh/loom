@@ -17,12 +17,94 @@
 </head>
 <body>
 
+<!-- HOME: today, at a glance -->
+<section id="home" class="view active dk">
+  <canvas id="wall"></canvas>
+  <div class="home-scroll">
+    <div class="home-wrap">
+      <header class="h-top">
+        <p id="hDate" class="h-date"></p>
+        <h1 class="h-title">Today</h1>
+      </header>
+
+      <div class="g">
+        <div class="g-head">
+          <span class="g-h"><span id="yrLabel"></span> <span id="dayCount" class="s2"></span></span>
+          <div class="seg" id="hSeg"><span data-v="year" class="on">Year</span><span data-v="month">Month</span></div>
+        </div>
+        <div id="hGrid"></div>
+        <p id="hHover" class="s2 h-hover">Tap a day to see what you thought about</p>
+        <div id="hLegend" class="h-legend s2"></div>
+      </div>
+
+      <div class="h-cols">
+        <div class="g">
+          <p class="g-h">In development</p>
+          <div id="hThreads"></div>
+        </div>
+        <div class="h-side">
+          <div class="g">
+            <p class="g-label s2">Today's reps</p>
+            <p class="reps-line"><span id="repCount"></span><span id="repTime" class="s2"></span></p>
+            <button id="repStart" class="btn-blue wide">Start reps</button>
+          </div>
+          <div class="g">
+            <p class="g-label s2">A gap in your thinking</p>
+            <div id="gapBody"></div>
+            <button id="gapFind" class="btn-quiet">Find a gap</button>
+          </div>
+          <div class="g">
+            <p class="g-label s2">Today's hard thing</p>
+            <div id="hardBody"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="g composer">
+        <div class="cmp-row">
+          <button id="qtPen" class="cmp-icon" aria-label="Write by hand">
+            <svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>
+          </button>
+          <div class="cmp-mid">
+            <textarea id="qt" rows="1" placeholder="What clicked just now?"></textarea>
+            <div class="cmp-src">
+              <span id="srcChip" class="src-chip" hidden><span id="srcName"></span><button id="srcClear" aria-label="Stop attaching this source">×</button></span>
+              <button id="srcAdd" class="src-add s2">+ Add what you're reading or watching</button>
+              <span id="srcEdit" hidden><input id="srcInput" placeholder="Book, video, article or link"></span>
+            </div>
+            <p id="qtErr" class="rep-err"></p>
+          </div>
+          <button id="qtSend" class="cmp-send" aria-label="Keep this thought">
+            <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="tb-space"></div>
+    </div>
+  </div>
+
+  <nav class="g tb" aria-label="Loom">
+    <button id="tbHome" class="on" aria-label="Today"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/></svg></button>
+    <button id="tbPen" aria-label="Write by hand"><svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg></button>
+    <button id="tbReps" aria-label="Reps"><svg viewBox="0 0 24 24"><path d="M3 12h18M6 8v8M18 8v8M3 10v4M21 10v4"/></svg></button>
+    <button id="tbWeb" aria-label="Web of thoughts"><svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="17" r="2"/><path d="M7.7 8.2l3 7M16.6 7.6l-3.4 7.7M8 7l8-.8"/></svg></button>
+    <button id="tbSettings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
+  </nav>
+
+  <div id="repSheet" class="rep-sheet" hidden>
+    <div class="g rep-card">
+      <div class="rep-top"><span id="repProgress" class="s2"></span><button id="repClose" class="btn-quiet">Close</button></div>
+      <div id="repBody"></div>
+    </div>
+  </div>
+</section>
+
 <!-- WRITE: the blank page -->
-<section id="write" class="view active">
+<section id="write" class="view">
   <canvas id="paper"></canvas>
   <canvas id="live"></canvas>
-  <button id="toWeb" class="ghost corner tr" aria-label="Open the web of thoughts">
-    <svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="17" r="2"/><path d="M7.7 8.2l3 7M16.6 7.6l-3.4 7.7M8 7l8-.8"/></svg>
+  <button id="toWeb" class="ghost corner tr" aria-label="Back to today">
+    <svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/></svg>
     <span id="count"></span>
   </button>
   <button id="undo" class="ghost corner bl hidden" aria-label="Undo last stroke">
@@ -35,8 +117,8 @@
 <section id="web" class="view">
   <canvas id="map"></canvas>
   <div class="topbar">
-    <button id="toWrite" class="ghost" aria-label="Back to the page">
-      <svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>
+    <button id="toWrite" class="ghost" aria-label="Back to today">
+      <svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/></svg>
     </button>
     <input id="search" type="search" placeholder="search" autocomplete="off" autocorrect="off" spellcheck="false">
     <button id="menu" class="ghost" aria-label="Settings">
@@ -66,6 +148,15 @@
       <input id="apiKey" type="password" placeholder="sk-ant-..." autocomplete="off">
       <small>Stays on this iPad. Used to read your handwriting and connect thoughts.</small>
     </label>
+    <p class="set-label">Wallpaper</p>
+    <div class="pills">
+      <button data-wall="bloom">Bloom</button><button data-wall="garden">Crayon garden</button><button data-wall="paper">Paper</button><button data-wall="night">Night</button><button data-wall="plain">Plain</button><button data-wall="image">Your image</button>
+    </div>
+    <input id="wallFile" type="file" accept="image/*" hidden>
+    <p class="set-label">Appearance</p>
+    <div class="pills">
+      <button data-look="auto">Auto</button><button data-look="light">Light</button><button data-look="dark">Dark</button>
+    </div>
     <label class="toggle"><input id="fingerDraw" type="checkbox"> Write with finger too</label>
     <div class="row">
       <button id="sortNow" class="quiet hidden">Sort waiting thoughts</button>
