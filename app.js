@@ -111,9 +111,7 @@ function redrawPaper() {
   pctx.clearRect(0, 0, innerWidth, innerHeight);
   setupInk(pctx, inkColor());
   strokes.forEach(s => drawStroke(pctx, s));
-  const has = strokes.length > 0;
-  document.querySelector('.w-bar').classList.toggle('empty', !has && !cleared);
-  $('writeHint').classList.toggle('gone', has);
+  updateWriteBar();
 }
 let cleared = null; // last cleared page, so Undo can bring it back
 
@@ -155,8 +153,7 @@ function commitStroke() {
   }
   live = null;
   drawLive();
-  document.querySelector('.w-bar').classList.toggle('empty', !strokes.length);
-  $('writeHint').classList.toggle('gone', !!strokes.length);
+  updateWriteBar();
 }
 
 paper.addEventListener('pointerdown', e => {
@@ -218,18 +215,55 @@ function spread() {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
 }
 
+// Pencil or keyboard. Loom remembers which you used last; a laptop starts on the keyboard.
+const writeText = $('writeText');
+let writeMode = 'pen', clearedText = null;
+function setWriteMode(m, save = true) {
+  writeMode = m;
+  $('write').classList.toggle('typing', m === 'type');
+  writeText.hidden = m !== 'type';
+  $('modePen').classList.toggle('on', m === 'pen');
+  $('modeType').classList.toggle('on', m === 'type');
+  $('undo').hidden = m === 'type';
+  updateWriteBar();
+  if (m === 'type') setTimeout(() => writeText.focus({ preventScroll: true }), 50);
+  if (save && settings.writeMode !== m) { settings.writeMode = m; db.set('settings', settings).catch(() => {}); }
+}
+function updateWriteBar() {
+  const has = writeMode === 'type' ? !!writeText.value.trim() : strokes.length > 0;
+  document.querySelector('.w-bar').classList.toggle('empty', !has && !(writeMode === 'pen' && cleared));
+  $('writeHint').classList.toggle('gone', writeMode === 'type' || strokes.length > 0);
+}
+$('modePen').onclick = () => setWriteMode('pen');
+$('modeType').onclick = () => setWriteMode('type');
+writeText.addEventListener('input', () => { clearedText = null; updateWriteBar(); });
+writeText.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('file').click(); } });
+
 $('undo').onclick = () => {
   if (strokes.length) strokes.pop();
   else if (cleared) { strokes = cleared; cleared = null; }
   redrawPaper();
 };
 $('clearPage').onclick = () => {
+  if (writeMode === 'type') {
+    if (!writeText.value.trim()) { if (clearedText) { writeText.value = clearedText; clearedText = null; updateWriteBar(); } return; }
+    clearedText = writeText.value; writeText.value = ''; updateWriteBar();
+    toast('cleared · tap the bin again to bring it back');
+    return;
+  }
   if (!strokes.length) return;
   cleared = strokes; strokes = []; redrawPaper();
   toast('page cleared · undo brings it back');
 };
 
 $('file').onclick = async () => {
+  if (writeMode === 'type') {
+    const v = writeText.value.trim();
+    if (!v) return;
+    try { await addTextNote(v); } catch (e) { console.error(e); toast(`couldn't save · ${saveError(e)}`, 5000); return; }
+    writeText.value = ''; clearedText = null; updateWriteBar(); writeText.focus({ preventScroll: true });
+    return;
+  }
   if (!strokes.length) return;
   const n = normalize(strokes);
   const note = {
@@ -264,6 +298,15 @@ async function addTextNote(text) {
   processQueue();
 }
 
+// Remember notes get the question ladder; thoughts and to-dos are filed without reps.
+function applyType(n, type, byUser = false) {
+  n.type = type;
+  if (byUser) n.typeSet = true;
+  if (type === 'remember') { n.rung ||= 1; if (!n.due) n.due = Math.max(Date.now(), n.created + DAY); }
+  else n.due = null;
+  if (type === 'todo' && n.done === undefined) n.done = false;
+}
+
 function saveError(e) {
   const c = e?.code;
   if (c === 'quota_exceeded') return 'your Loom storage is full';
@@ -293,9 +336,9 @@ async function processQueue() {
       try {
         const others = notes.filter(n => n.id !== note.id);
         const out = await fileNote(settings.apiKey, note, others);
-        Object.assign(note, { text: out.text, summary: out.summary, cluster: out.cluster, links: out.links, status: 'done' });
-        if (!note.rung) note.rung = 1;
-        if (!note.due) note.due = note.created + DAY;
+        Object.assign(note, { text: out.text, summary: out.summary, cluster: out.cluster, links: out.links, status: 'done',
+          todos: out.todos.map(t => ({ text: t, done: false })) });
+        if (!note.typeSet) { note.due = null; applyType(note, out.type); }
         placeNear(note);
         await db.putNote(note);
         web.dirty = true; web.heat(0.6); refreshHome();
@@ -677,8 +720,9 @@ function showWeb(area) {
   }
   web.heat(0.3);
 }
-function showWrite() {
+function showWrite(mode) {
   closeSheets(); showView('write');
+  setWriteMode(typeof mode === 'string' ? mode : writeMode, typeof mode === 'string');
   const src = settings.source || '';
   $('writeSrc').hidden = !src; $('writeSrc').textContent = src;
 }
@@ -723,6 +767,26 @@ function openSheet(n) {
       box.append(b);
     }
   }
+  const seg = $('sheetType');
+  seg.hidden = n.status !== 'done';
+  const cur = n.type || 'remember';
+  for (const b of seg.querySelectorAll('span')) {
+    b.classList.toggle('on', b.dataset.t === cur);
+    b.onclick = async () => {
+      if ((n.type || 'remember') === b.dataset.t) return;
+      applyType(n, b.dataset.t, true);
+      try { await db.putNote(n); } catch (e) { toast(`couldn't save · ${saveError(e)}`); }
+      for (const x of seg.querySelectorAll('span')) x.classList.toggle('on', x === b);
+      toast(b.dataset.t === 'remember' ? 'added to your reps' : b.dataset.t === 'todo' ? 'moved to your to-do list' : 'kept as a thought, no reps');
+      refreshHome();
+    };
+  }
+  const acts = $('sheetTodos'); acts.innerHTML = '';
+  if ((n.todos || []).length) {
+    const h = document.createElement('h3'); h.textContent = 'Actions'; acts.append(h);
+    for (const t of n.todos) { const p = document.createElement('p'); p.className = 'act-line' + (t.done ? ' done' : ''); p.textContent = t.text; acts.append(p); }
+  }
+
   const del = $('sheetDelete');
   del.textContent = 'Delete'; delete del.dataset.armed;
   del.onclick = async () => {
@@ -776,6 +840,7 @@ $('reweave').onclick = async () => {
     const out = await reweave(settings.apiKey, notes);
     const byId = new Map(notes.map(n => [n.id, n]));
     for (const c of out.clusters) for (const id of c.ids) if (byId.has(id)) byId.get(id).cluster = c.name;
+    for (const t of out.types || []) { const n = byId.get(t.id); if (n && !n.typeSet && n.type !== t.type) applyType(n, t.type); }
     let added = 0;
     for (const l of out.links) {
       const a = byId.get(l.a), b = byId.get(l.b); if (!a || !b || a === b) continue;
@@ -839,7 +904,7 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
   settings = { ...settings, ...(await db.get('settings').catch(() => null)) };
   notes = (await db.allNotes()).sort((a, b) => a.created - b.created);
   for (const n of notes) { // older notes predate the ladder
-    n.kind ||= 'ink'; n.reps ||= [];
+    n.kind ||= 'ink'; n.reps ||= []; n.todos ||= [];
     if (n.status === 'done') { n.rung ||= 1; n.due ||= n.created + DAY; }
   }
   fitPaper(); fitMap(); updateCount();
@@ -853,12 +918,14 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     onAppearance: () => retheme(),
     addTextNote,
     saveError,
+    applyType,
     showHome, showWrite, showWeb,
     openSheet,
     openSettings: () => $('menu').onclick(),
     toast,
   });
   retheme(); // paper, ink and cards follow the Appearance setting
+  setWriteMode(settings.writeMode || (matchMedia('(hover: hover) and (pointer: fine)').matches ? 'type' : 'pen'), false);
 
   // Live updates: what you write on one device appears on the others that are open.
   let redraw = 0;

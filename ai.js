@@ -9,8 +9,8 @@ export function claudeSampler() {
   if (!window.claude?.use) return Promise.resolve(null);
   return (samplerPromise ||= window.claude.use('sample').catch(() => null));
 }
-const FILE_SHAPE = '{"text": string, "summary": string, "cluster": string, "links": [{"id": string, "reason": string}]}';
-const REWEAVE_SHAPE = '{"clusters": [{"name": string, "ids": [string]}], "links": [{"a": string, "b": string, "reason": string}]}';
+const FILE_SHAPE = '{"text": string, "summary": string, "cluster": string, "type": "remember" | "thought" | "todo", "todos": [string], "links": [{"id": string, "reason": string}]}';
+const REWEAVE_SHAPE = '{"clusters": [{"name": string, "ids": [string]}], "links": [{"a": string, "b": string, "reason": string}], "types": [{"id": string, "type": "remember" | "thought" | "todo"}]}';
 function samplerError(e) {
   const err = new Error(e?.message || 'Claude could not answer');
   err.code = e?.code || 'upstream_error';
@@ -34,16 +34,23 @@ For each new thought you:
 1. Transcribe the handwriting exactly (for a typed thought, return the text unchanged) (keep their wording, fix nothing but obvious letterforms). Use [?] for words you truly cannot read. If it is a sketch or diagram, describe it briefly in brackets.
 2. Write a summary of at most 8 words, in their voice, no trailing period.
 3. Put it in one cluster. Clusters are broad, durable areas of a life (e.g. "Career", "Health", "Family", "Ideas", "Money"), named in 1-2 words, Title Case. Strongly prefer an existing cluster; create a new one only when nothing fits. Keep the total number of clusters small.
-4. Link it to earlier thoughts only where there is a real, specific relationship: same goal, cause and effect, contradiction, a recurring worry, a plan and its follow-up, the same person or project. Zero links is fine. At most 5. Each reason is under 12 words and names the actual connection, not "both are about X".`;
+4. Link it to earlier thoughts only where there is a real, specific relationship: same goal, cause and effect, contradiction, a recurring worry, a plan and its follow-up, the same person or project. Zero links is fine. At most 5. Each reason is under 12 words and names the actual connection, not "both are about X".
+5. Decide its type. This is filing, not judging; the person can change it.
+   - "remember": notes on something they consumed or are learning (a lecture, video, book, article, course, conversation): ideas, facts, frameworks, their own questions or summaries, where holding onto it and being able to recall and explain it later is worth it. A thought written while a source is set leans strongly toward "remember".
+   - "todo": the note is mainly an action they intend to take.
+   - "thought": everything else: a general idea, reflection, opinion, feeling, observation, plan-in-progress.
+6. Pull out clear action items as short imperative lines in their words ("Email the prof about the deadline"), from any type of note. Only explicit intentions to do something, not every "should" in a reflection. For a "todo" note, list its action(s) here too. Often there are none.`;
 
 const FILE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['text', 'summary', 'cluster', 'links'],
+  required: ['text', 'summary', 'cluster', 'type', 'todos', 'links'],
   properties: {
     text: { type: 'string' },
     summary: { type: 'string' },
     cluster: { type: 'string' },
+    type: { type: 'string', enum: ['remember', 'thought', 'todo'] },
+    todos: { type: 'array', items: { type: 'string' } },
     links: {
       type: 'array',
       items: {
@@ -57,8 +64,15 @@ const FILE_SCHEMA = {
 const REWEAVE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['clusters', 'links'],
+  required: ['clusters', 'links', 'types'],
   properties: {
+    types: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false, required: ['id', 'type'],
+        properties: { id: { type: 'string' }, type: { type: 'string', enum: ['remember', 'thought', 'todo'] } },
+      },
+    },
     clusters: {
       type: 'array',
       items: {
@@ -143,6 +157,8 @@ export async function fileNote(apiKey, note, others) {
     text: typed ? note.text : String(out?.text ?? ''),
     summary: String(out?.summary ?? ''),
     cluster: String(out?.cluster ?? '').trim() || 'Loose',
+    type: ['remember', 'thought', 'todo'].includes(out?.type) ? out.type : (note.source ? 'remember' : 'thought'),
+    todos: (Array.isArray(out?.todos) ? out.todos : []).map(t => String(t).trim()).filter(Boolean).slice(0, 8),
     links: (Array.isArray(out?.links) ? out.links : [])
       .map(l => ({ id: String(l?.id ?? ''), reason: String(l?.reason ?? '') }))
       .filter(l => ids.has(l.id) && l.id !== note.id).slice(0, 5),
@@ -157,7 +173,8 @@ export async function reweave(apiKey, notes) {
 
 Step back and reorganize it:
 - Return a clean set of clusters that covers every id exactly once. Merge near-duplicates, split a cluster only if it has clearly become two areas of life. Keep good existing names.
-- Return the connections that matter most across the whole notebook, including ones between distant dates (patterns, recurring themes, plans that were followed up or dropped). Up to ${Math.min(400, done.length * 3)} links.`;
+- Return the connections that matter most across the whole notebook, including ones between distant dates (patterns, recurring themes, plans that were followed up or dropped). Up to ${Math.min(400, done.length * 3)} links.
+- Return a type for every id ("remember", "thought" or "todo"), using the rules in step 5.`;
 
   let out;
   const sample = await claudeSampler();
@@ -182,6 +199,7 @@ Step back and reorganize it:
   return {
     clusters: (Array.isArray(out?.clusters) ? out.clusters : []).map(c => ({ name: String(c?.name ?? ''), ids: (c?.ids || []).map(String) })).filter(c => c.name),
     links: (Array.isArray(out?.links) ? out.links : []).map(l => ({ a: String(l?.a), b: String(l?.b), reason: String(l?.reason ?? '') })),
+    types: (Array.isArray(out?.types) ? out.types : []).filter(t => ['remember', 'thought', 'todo'].includes(t?.type)).map(t => ({ id: String(t.id), type: t.type })),
   };
 }
 

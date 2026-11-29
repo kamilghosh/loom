@@ -226,13 +226,14 @@ function renderThreads() {
   }
   for (const a of areas) {
     const rgb = areaRGB(a.name);
-    const avg = a.notes.reduce((t, n) => t + (n.rung || 1), 0) / a.notes.length;
-    const next = a.notes.reduce((m, n) => (n.due || Infinity) < (m?.due || Infinity) ? n : m, null);
+    const rem = a.notes.filter(isRemember);
+    const avg = rem.length ? rem.reduce((t, n) => t + (n.rung || 1), 0) / rem.length : 0;
+    const next = rem.reduce((m, n) => (n.due || Infinity) < (m?.due || Infinity) ? n : m, null);
     const row = el('button', 'th-row' + (focusArea === a.name ? ' on' : ''));
     row.innerHTML = ring(rgb, avg / 5);
     const mid = el('span', 'th-mid');
     mid.append(el('span', 'th-name', a.name));
-    let status = 'Nothing due', late = false;
+    let status = rem.length ? 'Nothing due' : 'No reps here', late = false;
     if (next?.due) {
       const r = RUNGS[(next.rung || 1) - 1];
       late = next.due <= Date.now();
@@ -253,10 +254,11 @@ function renderThreads() {
 }
 
 // ---------- reps ----------
-const due = () => ctx.notes().filter(n => n.status === 'done' && (n.due || Infinity) <= Date.now()).sort((a, b) => a.due - b.due);
+const isRemember = n => n.status === 'done' && (n.type || 'remember') === 'remember';
+const due = () => ctx.notes().filter(n => isRemember(n) && (n.due || Infinity) <= Date.now()).sort((a, b) => a.due - b.due);
 
 function renderRepsCard() {
-  const d = due().length, any = ctx.notes().some(n => n.status === 'done');
+  const d = due().length, any = ctx.notes().some(isRemember);
   $('repCount').textContent = d ? `${d} waiting` : 'All caught up';
   $('repTime').textContent = d ? ` · about ${Math.max(2, d * 2)} min` : '';
   $('repStart').textContent = d ? 'Start reps' : 'Practice early';
@@ -267,8 +269,8 @@ function renderRepsCard() {
 let session = null;
 function startReps() {
   let queue = due();
-  if (!queue.length) queue = ctx.notes().filter(n => n.status === 'done').sort((a, b) => (a.due || 0) - (b.due || 0)).slice(0, 5);
-  if (!queue.length) { ctx.toast('write a few thoughts first'); return; }
+  if (!queue.length) queue = ctx.notes().filter(isRemember).sort((a, b) => (a.due || 0) - (b.due || 0)).slice(0, 5);
+  if (!queue.length) { ctx.toast('nothing to practise yet · notes from what you read or watch become reps'); return; }
   session = { queue: queue.slice(0, 10), i: 0, done: 0 };
   $('repSheet').hidden = false;
   showRep();
@@ -410,6 +412,38 @@ function applyRating(n, rating, rep) {
   n.rung = next; n.due = now + days * DAY;
 }
 
+// ---------- to do ----------
+function todoItems() {
+  const today = startOfDay(Date.now()), items = [];
+  for (const n of ctx.notes()) {
+    if (n.status !== 'done') continue;
+    if (n.type === 'todo' && !(n.todos || []).length) items.push({ n, text: n.text, done: !!n.done, at: n.doneAt, set: v => { n.done = v; n.doneAt = v ? Date.now() : null; } });
+    (n.todos || []).forEach(t => items.push({ n, text: t.text, done: !!t.done, at: t.doneAt, set: v => { t.done = v; t.doneAt = v ? Date.now() : null; } }));
+  }
+  // Open items first (oldest first); finished ones stay visible for the rest of the day.
+  return items.filter(i => !i.done || (i.at && i.at >= today)).sort((a, b) => (a.done - b.done) || (a.n.created - b.n.created));
+}
+
+function renderTodos() {
+  const box = $('todoBody'); box.innerHTML = '';
+  const items = todoItems();
+  if (!items.length) { box.append(el('p', 's2 empty', 'Clear actions from your notes land here.')); return; }
+  for (const it of items.slice(0, 8)) {
+    const row = el('div', 'hard-row todo-row');
+    const ck = el('button', 'ck' + (it.done ? ' on' : '')); ck.setAttribute('aria-label', it.done ? 'Mark not done' : 'Mark done');
+    ck.innerHTML = it.done ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>' : '';
+    ck.onclick = async () => {
+      it.set(!it.done);
+      try { await ctx.db.putNote(it.n); } catch (e) { ctx.toast(`couldn't save · ${ctx.saveError(e)}`); }
+      renderTodos();
+    };
+    const t = el('span', 'hard-text' + (it.done ? ' done' : ''), it.text);
+    t.onclick = () => ctx.openSheet(it.n);
+    row.append(ck, t); box.append(row);
+  }
+  if (items.length > 8) box.append(el('p', 's2 more', `${items.length - 8} more`));
+}
+
 // ---------- gap in your thinking ----------
 async function renderGap() {
   const g = await ctx.db.get('gap').catch(() => null);
@@ -491,7 +525,7 @@ export function refresh() {
   if (!ctx) return;
   const d = new Date();
   $('hDate').textContent = d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
-  renderGrid(); renderThreads(); renderRepsCard(); renderSource();
+  renderGrid(); renderThreads(); renderRepsCard(); renderSource(); renderTodos();
 }
 
 export function refreshPanels() { if (ctx) { renderGap(); renderHard(); } }
@@ -521,6 +555,7 @@ export async function initHome(c) {
   $('srcClear').onclick = async () => { await ctx.saveSettings({ source: '' }); renderSource(); };
   $('tbHome').onclick = () => ctx.showHome();
   $('tbPen').onclick = () => ctx.showWrite();
+  $('qtPen').title = 'Open the full page';
   $('tbWeb').onclick = () => ctx.showWeb();
   $('tbSettings').onclick = () => ctx.openSettings();
   for (const b of document.querySelectorAll('[data-wall]')) b.onclick = async () => {
