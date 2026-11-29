@@ -221,8 +221,9 @@ $('file').onclick = async () => {
     source: settings.source || '', rung: 1, due: null, reps: [],
     status: 'pending', text: '', summary: '', cluster: '', links: [],
   };
+  try { await db.putNote(note); }
+  catch (e) { console.error(e); toast(`couldn't save · ${saveError(e)}`, 5000); return; } // the ink stays on the page
   notes.push(note);
-  await db.putNote(note);
   // Let the page clear with a small exhale.
   paper.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.96) translateY(-12px)' }],
     { duration: 380, easing: 'ease-in' }).onfinish = () => { strokes = []; redrawPaper(); };
@@ -239,12 +240,20 @@ async function addTextNote(text) {
     source: settings.source || '', rung: 1, due: null, reps: [],
     status: 'pending', text, summary: '', cluster: '', links: [],
   };
+  await db.putNote(note); // throws on failure; the caller keeps the text
   notes.push(note);
-  await db.putNote(note);
   updateCount();
   web.dirty = true;
   toast('kept');
   processQueue();
+}
+
+function saveError(e) {
+  const c = e?.code;
+  if (c === 'quota_exceeded') return 'your Loom storage is full';
+  if (c === 'invalid_argument') return 'that note was too large to save';
+  if (c === 'revoked' || c === 'not_granted') return 'Loom lost access to your account storage, reload the page';
+  return navigator.onLine ? (e?.message || 'try again') : 'you\'re offline';
 }
 
 // ============================================================
@@ -785,6 +794,7 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     apiKey: () => settings.apiKey,
     isDark,
     addTextNote,
+    saveError,
     showHome, showWrite, showWeb,
     openSheet,
     openSettings: () => $('menu').onclick(),

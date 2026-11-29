@@ -37,21 +37,84 @@ async function tx(store, mode, fn) {
 }
 
 // ---------- cloud (Claude account) ----------
-// Strokes are packed into a compact string to stay well under the 256 KiB document limit.
+// Each saved document in the account is capped at 256 KiB, and a full handwritten
+// page can hold 40,000+ points. Ink is stored as small integer steps between points
+// (half-pixel precision, 32 pressure levels) in a binary varint stream, base64'd.
+// Anything still large is split across extra chunk documents.
+const CHUNK = 180000;
+
+function encodeInk(strokes) {
+  const out = [];
+  const put = v => { v = v < 0 ? -v * 2 - 1 : v * 2; while (v >= 128) { out.push((v & 127) | 128); v = Math.floor(v / 128); } out.push(v); };
+  put(strokes.length);
+  for (const st of strokes) {
+    put(Math.round(st.w * 10)); put(st.pts.length);
+    let px = 0, py = 0, pp = 0;
+    for (const [x, y, p] of st.pts) {
+      const qx = Math.round(x * 2), qy = Math.round(y * 2), qp = Math.round((p || 0) * 31);
+      put(qx - px); put(qy - py); put(qp - pp); px = qx; py = qy; pp = qp;
+    }
+  }
+  let bin = '';
+  for (let i = 0; i < out.length; i += 8192) bin += String.fromCharCode.apply(null, out.slice(i, i + 8192));
+  return btoa(bin);
+}
+
+function decodeInk(b64) {
+  const bin = atob(b64); let i = 0;
+  const get = () => { let v = 0, m = 1, b; do { b = bin.charCodeAt(i++); v += (b & 127) * m; m *= 128; } while (b & 128); return v % 2 ? -(v + 1) / 2 : v / 2; };
+  const strokes = [];
+  for (let s = get(), k = 0; k < s; k++) {
+    const w = get() / 10, n = get(), pts = [];
+    let px = 0, py = 0, pp = 0;
+    for (let j = 0; j < n; j++) { px += get(); py += get(); pp += get(); pts.push([px / 2, py / 2, pp / 31]); }
+    strokes.push({ w, pts });
+  }
+  return strokes;
+}
+
+// note -> { doc, chunks: [string] }
 function pack(note) {
   const { strokes, ...rest } = note;
-  const s = strokes.map(st => st.w + '|' + st.pts.map(p => p.map(v => Math.round(v * 10) / 10).join(',')).join(' ')).join('\n');
-  return { ...rest, ink: s };
+  const ink = strokes?.length ? encodeInk(strokes) : '';
+  if (ink.length <= CHUNK) return { doc: { ...rest, ink2: ink }, chunks: [] };
+  const chunks = [];
+  for (let i = 0; i < ink.length; i += CHUNK) chunks.push(ink.slice(i, i + CHUNK));
+  return { doc: { ...rest, ink2: '', inkChunks: chunks.length }, chunks };
 }
-function unpack(doc) {
-  const { ink, ...rest } = doc;
-  const strokes = (ink || '').split('\n').filter(Boolean).map(line => {
+
+function unpackOld(ink) {
+  return (ink || '').split('\n').filter(Boolean).map(line => {
     const [w, pts] = line.split('|');
     return { w: +w, pts: (pts || '').split(' ').filter(Boolean).map(p => p.split(',').map(Number)) };
   });
+}
+
+// doc (+ chunk strings) -> note
+function unpack(doc, chunks = []) {
+  const { ink, ink2, inkChunks, by, ...rest } = doc;
+  let strokes = [];
+  if (inkChunks) strokes = decodeInk(chunks.join(''));
+  else if (ink2) strokes = decodeInk(ink2);
+  else if (ink) strokes = unpackOld(ink);
   return { ...rest, strokes };
 }
-const noteRef = id => cloud.db.collection('data/users/' + cloud.uid).doc('n_' + id);
+
+const userColl = () => cloud.db.collection('data/users/' + cloud.uid);
+const noteRef = id => userColl().doc('n_' + id);
+const chunkRef = (id, k) => userColl().doc(`c_${id}_${k}`);
+
+async function cloudWrite(n) {
+  const { doc, chunks } = pack(n);
+  for (let k = 0; k < chunks.length; k++) await chunkRef(n.id, k).set({ d: chunks[k] });
+  await noteRef(n.id).set({ ...doc, by: DEVICE }); // note last, so its chunks already exist
+}
+
+async function readChunks(id, count) {
+  const parts = [];
+  for (let k = 0; k < count; k++) { const d = await chunkRef(id, k).get(); parts.push(d.exists ? d.data().d : ''); }
+  return parts;
+}
 
 // ---------- pick a home ----------
 export async function initStorage() {
@@ -68,12 +131,8 @@ export async function initStorage() {
 }
 
 const clean = ({ vx, vy, ...n }) => n;
-function changed(n) {
-  const j = JSON.stringify(n);
-  if (lastSaved.get(n.id) === j) return false;
-  lastSaved.set(n.id, j);
-  return true;
-}
+const unchanged = n => lastSaved.get(n.id) === JSON.stringify(n);
+const remember = n => lastSaved.set(n.id, JSON.stringify(n));
 
 export const db = {
   get backend() { return backend; },
@@ -81,8 +140,13 @@ export const db = {
   async allNotes() {
     let list;
     if (backend === 'cloud') {
-      const snap = await cloud.db.collection('data/users/' + cloud.uid).get();
-      list = snap.docs.filter(d => d.id.startsWith('n_')).map(d => { const { by, ...rest } = d.data(); return unpack(rest); });
+      const snap = await userColl().get();
+      const chunkMap = new Map(snap.docs.filter(d => d.id.startsWith('c_')).map(d => [d.id, d.data().d]));
+      list = snap.docs.filter(d => d.id.startsWith('n_')).map(d => {
+        const data = d.data(), id = d.id.slice(2), parts = [];
+        for (let k = 0; k < (data.inkChunks || 0); k++) parts.push(chunkMap.get(`c_${id}_${k}`) || '');
+        return unpack(data, parts);
+      });
     } else {
       list = await tx('notes', 'readonly', s => s.getAll());
     }
@@ -92,21 +156,27 @@ export const db = {
 
   async putNote(note) {
     const n = clean(note);
-    if (!changed(n)) return;
-    if (backend === 'cloud') await noteRef(n.id).set({ ...pack(n), by: DEVICE });
+    if (unchanged(n)) return;
+    if (backend === 'cloud') await cloudWrite(n);
     else await tx('notes', 'readwrite', s => s.put(n));
+    remember(n); // only after the save succeeded, so a failed save is retried next time
   },
 
   async putNotes(notes) {
-    const todo = notes.map(clean).filter(changed);
+    const todo = notes.map(clean).filter(n => !unchanged(n));
     if (!todo.length) return;
-    if (backend === 'cloud') { for (const n of todo) await noteRef(n.id).set({ ...pack(n), by: DEVICE }); }
-    else await tx('notes', 'readwrite', s => todo.forEach(n => s.put(n)));
+    if (backend === 'cloud') { for (const n of todo) { await cloudWrite(n); remember(n); } }
+    else { await tx('notes', 'readwrite', s => todo.forEach(n => s.put(n))); todo.forEach(remember); }
   },
 
   async deleteNote(id) {
     lastSaved.delete(id);
-    if (backend === 'cloud') await noteRef(id).delete();
+    if (backend === 'cloud') {
+      const d = await noteRef(id).get();
+      const count = d.exists ? d.data().inkChunks || 0 : 0;
+      await noteRef(id).delete();
+      for (let k = 0; k < count; k++) await chunkRef(id, k).delete();
+    }
     else await tx('notes', 'readwrite', s => s.delete(id));
   },
 
@@ -129,7 +199,7 @@ export const db = {
 export function watch({ onNote, onRemove, onKV }) {
   if (backend !== 'cloud') return () => {};
   let first = true;
-  return cloud.db.collection('data/users/' + cloud.uid).onSnapshot(snap => {
+  return userColl().onSnapshot(snap => {
     if (first) { first = false; return; } // already loaded at startup
     for (const ch of snap.docChanges()) {
       const id = ch.doc.id;
@@ -140,10 +210,12 @@ export function watch({ onNote, onRemove, onKV }) {
       const data = ch.doc.data();
       if (!data || data.by === DEVICE) continue; // our own write coming back
       if (id.startsWith('n_')) {
-        const { by, ...rest } = data;
-        const note = unpack(rest);
-        lastSaved.set(note.id, JSON.stringify(note));
-        onNote(note);
+        const nid = id.slice(2);
+        (data.inkChunks ? readChunks(nid, data.inkChunks) : Promise.resolve([])).then(parts => {
+          const note = unpack(data, parts);
+          remember(note);
+          onNote(note);
+        }).catch(e => console.warn('Could not load a synced note', e));
       } else if (id.startsWith('kv_')) onKV(id.slice(3), data.value);
     }
   }, err => console.warn('Live updates stopped', err?.code));

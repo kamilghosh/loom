@@ -371,7 +371,7 @@ async function reflect(n, question, answer) {
     const b = el('button', 'rate-btn'); b.append(el('span', null, label), el('small', 's2', sub));
     b.onclick = async () => {
       applyRating(n, k, { q: question, a: answer, gaps });
-      await ctx.db.putNote(n);
+      try { await ctx.db.putNote(n); } catch (e) { console.error(e); ctx.toast(`couldn't save that rep · ${ctx.saveError(e)}`); }
       s.done++; s.i++; showRep();
     };
     rate.append(b);
@@ -463,8 +463,9 @@ async function keepThought() {
   const t = $('qt'), v = t.value.trim();
   if (!v) { $('qtErr').textContent = 'Write something first.'; return; }
   $('qtErr').textContent = '';
+  try { await ctx.addTextNote(v); }
+  catch (e) { console.error(e); $('qtErr').textContent = `Couldn't save: ${ctx.saveError(e)}. Your text is still here.`; return; }
   t.value = ''; autosize(t);
-  await ctx.addTextNote(v);
   refresh();
 }
 
