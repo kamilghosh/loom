@@ -306,7 +306,10 @@ function renderGrid() {
 
 // ---------- garden: each area is a plant ----------
 let gardenHits = [];
+const gardenStyle = () => ctx.settings().gardenStyle || 'plants';
 function renderGarden() {
+  for (const b of document.querySelectorAll('#gardenSeg span')) b.classList.toggle('on', b.dataset.g === gardenStyle());
+  if (gardenStyle() === 'plan') return renderPlan();
   const cv = $('garden'); if (!cv) return;
   const W = Math.max(300, cv.parentElement.clientWidth), H = 220, ground = H - 34;
   const x = sizeCanvas(cv, W, H), ink = panelInk(), dk = isDarkHome();
@@ -355,6 +358,97 @@ function renderGarden() {
     x.fillText(a.name + (resting ? ' · resting' : ''), cx, ground + 21); x.textAlign = 'left';
     x.globalAlpha = 1;
     gardenHits.push({ x0: cx - step / 2, x1: cx + step / 2, name: a.name });
+  });
+}
+
+// ---------- garden as a planting plan (after hand-drawn garden plans) ----------
+// Each area is a bed seen from above; each note is a colored-pencil plant symbol:
+// rings for Remember notes (one ring per rung), hatched circles for thoughts, crosses for to-dos.
+const hashSeed = str => { let h = 2166136261; for (const c of str) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) % 2147483646 + 1; };
+const rng = seed => () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+const HAND = '"Caveat", "Bradley Hand", "Segoe Print", cursive';
+
+function bedPath(x0, y0, x1, y1, seed) {
+  const r = rng(seed), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2, pts = [];
+  for (let i = 0; i < 14; i++) { const an = i / 14 * 6.283, k = .82 + r() * .2; pts.push([cx + Math.cos(an) * rx * k, cy + Math.sin(an) * ry * k]); }
+  const p = new Path2D();
+  for (let i = 0; i <= pts.length; i++) {
+    const a = pts[i % pts.length], b = pts[(i + 1) % pts.length], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    i ? p.quadraticCurveTo(a[0], a[1], m[0], m[1]) : p.moveTo(m[0], m[1]);
+  }
+  p.closePath();
+  return { p, cx, cy, rx, ry };
+}
+
+function renderPlan() {
+  const cv = $('garden'); if (!cv) return;
+  const byArea = new Map();
+  for (const n of ctx.notes()) {
+    if (n.status !== 'done' || !n.cluster) continue;
+    const a = byArea.get(n.cluster) || { name: n.cluster, notes: [], last: 0 };
+    a.notes.push(n); a.last = Math.max(a.last, n.created, ...(n.reps || []).map(r => r.at)); byArea.set(n.cluster, a);
+  }
+  const areas = areaOrder().map(n => byArea.get(n)).filter(Boolean).slice(0, 12);
+  const W = Math.max(300, cv.parentElement.clientWidth), cols = Math.max(1, Math.min(4, Math.ceil(Math.sqrt(areas.length * 1.6))));
+  const rows = Math.max(1, Math.ceil(areas.length / cols)), top = 40, rowH = Math.max(150, Math.min(200, W / cols * .62)), H = top + rows * rowH + 16;
+  const x = sizeCanvas(cv, W, H), d = devicePixelRatio || 1;
+  // warm paper, always, like an architect's sheet
+  x.fillStyle = '#f7f3ea'; x.beginPath(); x.roundRect(0, 0, W, H, 12); x.fill();
+  const grain = rng(3);
+  for (let i = 0; i < W * H / 260; i++) { x.fillStyle = `rgba(120,100,70,${grain() * .05})`; x.fillRect(grain() * W, grain() * H, 1, 1); }
+  x.font = `600 21px ${HAND}`; x.fillStyle = 'rgba(40,32,24,.85)';
+  const now = new Date();
+  x.fillText(`planting plan · ${MONTHS[now.getMonth()]} ${now.getFullYear()}`, 14, 27);
+  gardenHits = [];
+  $('gardenNote').textContent = areas.length ? '· tap a bed to see its days' : '';
+  if (!areas.length) {
+    x.font = `500 20px ${HAND}`; x.fillStyle = 'rgba(40,32,24,.55)'; x.textAlign = 'center';
+    x.fillText('your first bed appears with your first sorted thought', W / 2, H / 2 + 8); x.textAlign = 'left';
+    return;
+  }
+  const cw = W / cols, ink = '40,32,24';
+  areas.forEach((a, i) => {
+    const c = i % cols, rI = Math.floor(i / cols), r0 = rng(hashSeed(a.name));
+    // Beds grow with what's planted in them: a new area is a small bed, a rich one fills its plot.
+    const fill = .42 + .58 * Math.min(1, Math.sqrt(a.notes.length / 40));
+    const pw = (cw - 24) * fill, ph = (rowH - 22) * fill, pcx = c * cw + cw / 2 + (r0() - .5) * (cw - 24 - pw) * .6;
+    const pcy = top + rI * rowH + 16 + (rowH - 22) / 2 + (r0() - .5) * (rowH - 22 - ph) * .5;
+    const x0 = pcx - pw / 2, x1 = pcx + pw / 2, y0 = pcy - ph / 2, y1 = pcy + ph / 2;
+    const b = bedPath(x0, y0, x1, y1, hashSeed(a.name + 'bed'));
+    const col = areaRGB(a.name), resting = Date.now() - a.last > 21 * DAY, dim = focusArea && focusArea !== a.name ? .3 : 1;
+    x.globalAlpha = dim;
+    x.save(); x.clip(b.p);
+    x.fillStyle = `rgba(${col},${resting ? .04 : .09})`; x.fill(b.p);
+    const placed = [], notes = a.notes.slice(-60);
+    for (const n of notes) {
+      const r = rng(hashSeed(n.id)), type = n.type || 'remember', rung = Math.min(5, n.rung || 1);
+      const sz = type === 'remember' ? 4.5 + rung * 2 : type === 'thought' ? 5.5 + r() * 3.5 : 3.8;
+      let px, py, tries = 0;
+      do { px = b.cx + (r() * 2 - 1) * b.rx * .92; py = b.cy + (r() * 2 - 1) * b.ry * .92; tries++; }
+      while ((!x.isPointInPath(b.p, px * d, py * d) || placed.some(q => Math.hypot(q[0] - px, q[1] - py) < (q[2] + sz) * .85)) && tries < 40);
+      placed.push([px, py, sz]);
+      const al = resting ? .3 : .82;
+      const pencil = (draw, n2 = 2, jit = 1) => { for (let k = 0; k < n2; k++) { x.save(); x.translate((r() - .5) * jit, (r() - .5) * jit); x.strokeStyle = `rgba(${col},${al})`; draw(); x.restore(); } };
+      x.lineWidth = 1.1; x.lineCap = 'round';
+      if (type === 'remember') {
+        for (let ring = 0; ring < Math.min(4, rung); ring++) { const rad = sz * (1 - ring * .22), rot = r() * 3; pencil(() => { x.beginPath(); x.ellipse(px, py, rad, rad * .92, rot, 0, 6.283); x.stroke(); }); }
+        if (rung >= 4) { x.fillStyle = `rgba(${col},${al})`; x.beginPath(); x.arc(px, py, 1.8, 0, 6.283); x.fill(); }
+      } else if (type === 'thought') {
+        pencil(() => { x.beginPath(); x.ellipse(px, py, sz, sz * .9, 0, 0, 6.283); x.stroke(); }, 2, 1.2);
+        x.strokeStyle = `rgba(${col},${al * .55})`; x.lineWidth = .9; x.beginPath();
+        for (let hh = -sz; hh < sz; hh += 2.4) { x.moveTo(px + hh, py - sz * .7); x.lineTo(px + hh + sz * .5, py + sz * .7); }
+        x.stroke();
+      } else {
+        pencil(() => { x.beginPath(); x.moveTo(px - sz, py - sz); x.lineTo(px + sz, py + sz); x.moveTo(px + sz, py - sz); x.lineTo(px - sz, py + sz); x.stroke(); }, 2, .8);
+      }
+    }
+    x.restore();
+    const rr = rng(hashSeed(a.name + 'ink'));
+    for (let k = 0; k < 2; k++) { x.save(); x.translate((rr() - .5) * 1.4, (rr() - .5) * 1.4); x.strokeStyle = `rgba(${ink},${resting ? .35 : .75})`; x.lineWidth = 1.3; x.stroke(b.p); x.restore(); }
+    x.font = `700 18px ${HAND}`; x.fillStyle = `rgba(${col},${resting ? .5 : 1})`;
+    x.fillText(a.name + (resting ? ' (resting)' : ''), x0 + 6, y0 + 2);
+    x.globalAlpha = 1;
+    gardenHits.push({ path: b.p, name: a.name });
   });
 }
 
@@ -700,8 +794,9 @@ export async function initHome(c) {
   ctx = c;
   for (const b of document.querySelectorAll('#hSeg span')) b.onclick = () => { view = b.dataset.v; renderGrid(); };
   $('garden').addEventListener('click', e => {
-    const r = $('garden').getBoundingClientRect(), px = e.clientX - r.left;
-    const hit = gardenHits.find(h => px >= h.x0 && px < h.x1);
+    const r = $('garden').getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    const gx = $('garden').getContext('2d'), d = devicePixelRatio || 1;
+    const hit = gardenHits.find(h => h.path ? gx.isPointInPath(h.path, px * d, py * d) : px >= h.x0 && px < h.x1);
     if (hit) { focusArea = focusArea === hit.name ? null : hit.name; renderGrid(); renderThreads(); }
   });
   $('repStart').onclick = startReps;
@@ -730,6 +825,10 @@ export async function initHome(c) {
     await ctx.saveSettings({ wallpaper: b.dataset.wall }); paintWall(); syncSettingsUI();
   };
   $('wallFile').onchange = e => { const f = e.target.files[0]; if (f) setWallFromFile(f).catch(() => ctx.toast('couldn\'t use that image')); e.target.value = ''; };
+  for (const b of document.querySelectorAll('#gardenSeg span')) b.onclick = async () => {
+    await ctx.saveSettings({ gardenStyle: b.dataset.g }); renderGarden();
+  };
+  document.fonts?.load?.('700 18px Caveat').then(() => { if (gardenStyle() === 'plan') renderGarden(); }).catch(() => {});
   for (const b of document.querySelectorAll('[data-cal]')) b.onclick = async () => {
     await ctx.saveSettings({ calStyle: b.dataset.cal }); miniCache.clear(); syncSettingsUI(); renderGrid();
   };
