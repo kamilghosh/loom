@@ -375,3 +375,5 @@ body .s2 { color: var(--g-2); }
 .todo-row + .todo-row { margin-top: 10px; }
 .more { font-size: 12px; margin: 10px 0 0; }
 #write.active ~ .toast { bottom: calc(env(safe-area-inset-bottom) + 84px); }
+#hGrid .cal-canvas, #garden { position: static; display: block; width: 100%; touch-action: pan-y; cursor: pointer; }
+.h-legend .lg.s2 { white-space: pre; }

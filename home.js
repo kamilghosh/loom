@@ -5,7 +5,7 @@ import { renderNote } from './ink.js';
 
 const $ = id => document.getElementById(id);
 const DAY = 864e5;
-const AREA_RGB = ['48,209,88', '94,92,230', '255,159,10', '64,200,224', '255,55,95', '191,90,242', '172,142,104', '100,210,255'];
+const AREA_RGB = ['48,209,88', '94,92,230', '255,159,10', '64,200,224', '255,55,95', '191,90,242', '172,142,104', '255,214,10', '0,199,190', '255,105,180', '130,150,190', '255,120,60'];
 const INTERVALS = [1, 3, 7, 16, 35]; // days until the next rep, by rung reached
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -110,19 +110,25 @@ async function setWallFromFile(file) {
 }
 
 // ---------- day stats ----------
+const isSketch = n => n.kind !== 'text' && /^\s*\[/.test(n.text || '');
 function dayStats() {
   const map = new Map();
-  const bump = (t, area, w, kind) => {
-    const k = dayKey(t); const s = map.get(k) || { notes: 0, reps: 0, score: 0, areas: {} };
-    s[kind]++; s.score += w; if (area) s.areas[area] = (s.areas[area] || 0) + w; map.set(k, s);
-  };
+  const get = t => { const k = dayKey(t); let s = map.get(k); if (!s) map.set(k, s = { notes: 0, reps: 0, score: 0, areas: {}, list: [], knot: false, sketch: false }); return s; };
   for (const n of ctx.notes()) {
-    bump(n.created, n.cluster, 1 + Math.min(2, (n.text || '').length / 400), 'notes');
-    for (const r of n.reps || []) bump(r.at, n.cluster, .8 + Math.min(1.5, (r.a || '').length / 300), 'reps');
+    const s = get(n.created), w = 1 + Math.min(2, (n.text || '').length / 400);
+    s.notes++; s.score += w; s.list.push(n);
+    if (n.cluster) s.areas[n.cluster] = (s.areas[n.cluster] || 0) + w;
+    if ((n.rung || 0) >= 4) s.knot = true;
+    if (isSketch(n)) s.sketch = true;
+    for (const r of n.reps || []) {
+      const t = get(r.at), rw = .8 + Math.min(1.5, (r.a || '').length / 300);
+      t.reps++; t.score += rw; if (n.cluster) t.areas[n.cluster] = (t.areas[n.cluster] || 0) + rw;
+    }
   }
   for (const s of map.values()) {
     s.top = Object.entries(s.areas).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
     s.lv = s.score >= 6 ? 4 : s.score >= 3.5 ? 3 : s.score >= 1.8 ? 2 : 1;
+    s.list.sort((a, b) => a.created - b.created);
   }
   return map;
 }
@@ -134,59 +140,136 @@ function dayCaption(t, s) {
   if (s.notes) parts.push(`${s.notes} thought${s.notes > 1 ? 's' : ''}`);
   if (s.reps) parts.push(`${s.reps} rep${s.reps > 1 ? 's' : ''}`);
   const areas = Object.keys(s.areas).join(', ');
-  return `${label} · ${areas || 'unsorted'} · ${parts.join(', ')}`;
+  return `${label} · ${areas || 'unsorted'} · ${parts.join(', ')}${s.notes ? ' · tap to open' : ''}`;
 }
 
-function cellColor(s) {
-  if (!s) return null;
-  if (focusArea && !s.areas[focusArea]) return null;
-  const area = focusArea || s.top;
-  return `rgba(${area ? areaRGB(area) : '142,142,147'},${.32 + s.lv * .17})`;
+const shown = s => s && (!focusArea || s.areas[focusArea]);
+const inkRGB = () => isDarkHome() ? '245,245,247' : '29,29,31';
+
+function sizeCanvas(cv, W, H) {
+  const d = devicePixelRatio || 1;
+  cv.width = Math.round(W * d); cv.height = Math.round(H * d);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  const x = cv.getContext('2d'); x.setTransform(d, 0, 0, d, 0, 0); return x;
 }
 
-function renderGrid() {
-  const box = $('hGrid'); box.innerHTML = '';
-  const stats = dayStats(), now = new Date(), year = now.getFullYear();
-  const today = startOfDay(Date.now());
-  const empty = isDarkHome() ? 'rgba(118,118,128,.28)' : 'rgba(118,118,128,.16)';
-  const hover = s => $('hHover').textContent = s;
-  let count = 0;
-  for (const s of stats.values()) if (s) count++;
-
-  if (view === 'year') {
-    const gap = 3, w = box.clientWidth || 600;
-    const cell = Math.max(6, Math.min(16, Math.floor((w + gap) / 54) - gap));
-    const g = el('div', 'yr');
-    g.style.gridTemplateRows = `repeat(7, ${cell}px)`; g.style.gridAutoColumns = `${cell}px`; g.style.gap = `${gap}px`;
-    const jan1 = new Date(year, 0, 1);
-    for (let i = 0; i < jan1.getDay(); i++) g.append(el('span'));
-    for (let t = jan1.getTime(); new Date(t).getFullYear() === year; t = startOfDay(t + DAY * 1.5)) {
-      const c = el('div'), s = stats.get(dayKey(t)), col = cellColor(s);
-      c.style.borderRadius = `${Math.max(2, cell / 4)}px`;
-      c.style.background = col || (t <= today ? empty : 'transparent');
-      if (t > today) c.style.outline = `.5px solid ${empty}`;
-      if (t === today) c.style.outline = '1.5px solid #0A84FF';
-      c.onmouseenter = c.onclick = () => hover(dayCaption(t, s));
-      g.append(c);
-    }
-    box.append(g);
-  } else {
-    const g = el('div', 'mg');
-    for (const w of ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']) g.append(el('span', 'mg-h', w));
-    const first = new Date(year, now.getMonth(), 1);
-    for (let i = 0; i < first.getDay(); i++) g.append(el('span'));
-    for (let t = first.getTime(); new Date(t).getMonth() === now.getMonth(); t = startOfDay(t + DAY * 1.5)) {
-      const s = stats.get(dayKey(t)), col = cellColor(s);
-      const c = el('div', 'mg-d');
-      c.style.background = col || empty;
-      if (t === today) c.style.outline = '1.5px solid #0A84FF';
-      c.append(el('span', 'mg-n', String(new Date(t).getDate())));
-      if (s && col) c.append(el('span', 'mg-c', `${s.notes + s.reps}`));
-      c.onmouseenter = c.onclick = () => hover(dayCaption(t, s));
-      g.append(c);
-    }
-    box.append(g);
+// Year: a woven tapestry. Each day is a band of thread in the color of what you thought about,
+// thicker with more and deeper thinking. Knots: ideas you can now explain. Stitches: days you drew.
+function drawTapestry(cv, stats) {
+  const year = new Date().getFullYear(), jan1 = new Date(year, 0, 1), off = jan1.getDay();
+  const W = Math.max(300, cv.parentElement.clientWidth), top = 16, cols = 53;
+  const cw = W / cols, rh = Math.max(9, Math.min(18, cw * 1.25)), H = top + rh * 7 + 4;
+  const x = sizeCanvas(cv, W, H), today = startOfDay(Date.now()), ink = inkRGB();
+  x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+  x.fillStyle = `rgba(${ink},.45)`;
+  for (let m = 0; m < 12; m++) {
+    const d = new Date(year, m, 1), idx = Math.round((d - jan1) / DAY) + off;
+    x.fillText(MONTHS[m], Math.floor(idx / 7) * cw + 1, 11);
   }
+  x.strokeStyle = `rgba(${ink},.07)`; x.lineWidth = 1;
+  for (let c = 0; c <= cols; c++) { x.beginPath(); x.moveTo(c * cw + .5, top); x.lineTo(c * cw + .5, top + rh * 7); x.stroke(); }
+  const cells = [];
+  for (let t = jan1.getTime(), i = 0; new Date(t).getFullYear() === year; t = startOfDay(t + DAY * 1.5), i++) {
+    const idx = i + off, col = Math.floor(idx / 7), row = idx % 7, X = col * cw, Y = top + row * rh;
+    const s = stats.get(dayKey(t));
+    cells.push({ X, Y, w: cw, h: rh, t, s });
+    if (t > today) continue;
+    if (!shown(s)) {
+      x.strokeStyle = `rgba(${ink},.1)`; x.lineWidth = 1;
+      x.beginPath(); x.moveTo(X + 2, Y + rh / 2); x.lineTo(X + cw - 2, Y + rh / 2); x.stroke();
+    } else {
+      const area = focusArea || s.top, rgb = area ? areaRGB(area) : '142,142,147';
+      const k = 2 + Math.round(s.lv * 1.2), th = (rh - 2) / k, a = .5 + s.lv * .12;
+      x.lineCap = 'round';
+      for (let j = 0; j < k; j++) {
+        const y = Y + 1 + th * (j + .5), over = (j + col) % 2 === 0;
+        x.strokeStyle = `rgba(${rgb},${a})`; x.lineWidth = Math.max(1.2, th * .78);
+        x.beginPath(); x.moveTo(X + 1.5, y); x.quadraticCurveTo(X + cw / 2, y + (over ? -1 : 1), X + cw - 1.5, y); x.stroke();
+      }
+      if (s.knot) { x.fillStyle = `rgba(${ink},.9)`; x.beginPath(); x.arc(X + cw / 2, Y + rh / 2, Math.max(1.4, cw / 7), 0, 6.283); x.fill(); }
+      if (s.sketch) {
+        x.strokeStyle = `rgba(${ink},.85)`; x.lineWidth = 1.1;
+        x.beginPath(); x.moveTo(X + cw * .22, Y + rh * .72); x.lineTo(X + cw * .5, Y + rh * .28); x.lineTo(X + cw * .78, Y + rh * .72); x.stroke();
+      }
+    }
+    if (t === today) { x.strokeStyle = '#0A84FF'; x.lineWidth = 1.5; x.beginPath(); x.roundRect(X + .75, Y + .75, cw - 1.5, rh - 1.5, 3); x.stroke(); }
+  }
+  return cells;
+}
+
+// Month: an ink calendar. Each day shows a miniature of what you wrote or drew, in your own hand.
+const miniCache = new Map();
+function miniInk(n, w, h) {
+  const key = `${n.id}|${Math.round(w)}|${Math.round(h)}|${isDarkHome() ? 'd' : 'l'}`;
+  let c = miniCache.get(key);
+  if (!c) { const d = devicePixelRatio || 1; c = renderNote(n, { maxW: w * d, maxH: h * d, color: `rgb(${inkRGB()})` }); miniCache.set(key, c); }
+  return c;
+}
+
+function drawInkMonth(cv, stats) {
+  const now = new Date(), first = new Date(now.getFullYear(), now.getMonth(), 1), lead = first.getDay();
+  const nDays = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate(), rows = Math.ceil((lead + nDays) / 7);
+  const W = Math.max(300, cv.parentElement.clientWidth), gap = 6, head = 18, cw = (W - gap * 6) / 7;
+  const ch = Math.max(64, Math.min(110, cw * .78)), H = head + rows * (ch + gap);
+  const x = sizeCanvas(cv, W, H), today = startOfDay(Date.now()), ink = inkRGB(), dk = isDarkHome();
+  x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'; x.textAlign = 'center';
+  x.fillStyle = `rgba(${ink},.45)`;
+  ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].forEach((d, i) => x.fillText(d, i * (cw + gap) + cw / 2, 11));
+  x.textAlign = 'left';
+  const cells = [];
+  for (let d = 1; d <= nDays; d++) {
+    const t = new Date(now.getFullYear(), now.getMonth(), d).getTime(), idx = lead + d - 1;
+    const X = (idx % 7) * (cw + gap), Y = head + Math.floor(idx / 7) * (ch + gap), s = stats.get(dayKey(t));
+    cells.push({ X, Y, w: cw, h: ch, t, s });
+    x.fillStyle = dk ? 'rgba(118,118,128,.18)' : 'rgba(255,255,255,.55)';
+    x.beginPath(); x.roundRect(X, Y, cw, ch, 10); x.fill();
+    if (t === today) { x.strokeStyle = '#0A84FF'; x.lineWidth = 1.5; x.stroke(); }
+    x.fillStyle = `rgba(${ink},${t > today ? .3 : .6})`; x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+    x.fillText(String(d), X + 7, Y + 15);
+    if (!shown(s)) continue;
+    const list = focusArea ? s.list.filter(n => n.cluster === focusArea) : s.list, n = list[0];
+    if (!n) continue;
+    const area = n.cluster || s.top;
+    x.fillStyle = `rgb(${area ? areaRGB(area) : '142,142,147'})`;
+    x.beginPath(); x.arc(X + cw - 10, Y + 11, 3.5, 0, 6.283); x.fill();
+    const bx = X + 6, by = Y + 22, bw = cw - 12, bh = ch - 28;
+    x.save(); x.beginPath(); x.rect(bx, by, bw, bh); x.clip();
+    if (n.kind !== 'text' && n.strokes?.length) {
+      const mc = miniInk(n, bw, bh), d = devicePixelRatio || 1, iw = mc.width / d, ih = mc.height / d;
+      x.drawImage(mc, bx + (bw - iw) / 2, by + (bh - ih) / 2, iw, ih);
+    } else {
+      x.fillStyle = `rgba(${ink},.85)`; x.font = '10.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+      const words = (n.text || '').replace(/\s+/g, ' ').split(' '); let line = '', yy = by + 10;
+      for (const w of words) {
+        const tt = line ? line + ' ' + w : w;
+        if (x.measureText(tt).width > bw && line) { x.fillText(line, bx, yy); yy += 13; line = w; if (yy > by + bh) break; } else line = tt;
+      }
+      if (yy <= by + bh) x.fillText(line, bx, yy);
+    }
+    x.restore();
+    if (list.length > 1) { x.fillStyle = `rgba(${ink},.5)`; x.font = '10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'; x.textAlign = 'right'; x.fillText(`+${list.length - 1}`, X + cw - 6, Y + ch - 5); x.textAlign = 'left'; }
+  }
+  return cells;
+}
+
+let gridCells = [];
+function renderGrid() {
+  const box = $('hGrid');
+  let cv = box.querySelector('canvas');
+  if (!cv) {
+    box.innerHTML = ''; cv = el('canvas', 'cal-canvas'); box.append(cv);
+    const at = e => { const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top; return gridCells.find(c => px >= c.X && px < c.X + c.w && py >= c.Y && py < c.Y + c.h); };
+    cv.addEventListener('pointermove', e => { const c = at(e); if (c) $('hHover').textContent = dayCaption(c.t, c.s); });
+    cv.addEventListener('click', e => {
+      const c = at(e); if (!c) return;
+      $('hHover').textContent = dayCaption(c.t, c.s);
+      const list = c.s ? (focusArea ? c.s.list.filter(n => n.cluster === focusArea) : c.s.list) : [];
+      if (list.length) ctx.openSheet(list[0]);
+    });
+  }
+  const stats = dayStats(), now = new Date(), year = now.getFullYear();
+  gridCells = view === 'year' ? drawTapestry(cv, stats) : drawInkMonth(cv, stats);
+  let count = 0; for (const [k, s] of stats) if (s.notes || s.reps) count++;
   $('yrLabel').textContent = view === 'year' ? String(year) : `${MONTHS[now.getMonth()]} ${year}`;
   $('dayCount').textContent = count ? `· ${count} day${count > 1 ? 's' : ''} of real thinking` : '';
   $('hLegend').innerHTML = '';
@@ -194,7 +277,63 @@ function renderGrid() {
     const b = el('span', 'lg'); const dot = el('i'); dot.style.background = `rgb(${areaRGB(a)})`; b.append(dot, document.createTextNode(a));
     $('hLegend').append(b);
   }
+  if (view === 'year') { const k = el('span', 'lg s2', '• knot: an idea you can explain   ∧ stitch: a day you drew'); $('hLegend').append(k); }
   for (const b of document.querySelectorAll('#hSeg span')) b.classList.toggle('on', b.dataset.v === view);
+  renderGarden();
+}
+
+// ---------- garden: each area is a plant ----------
+let gardenHits = [];
+function renderGarden() {
+  const cv = $('garden'); if (!cv) return;
+  const W = Math.max(300, cv.parentElement.clientWidth), H = 220, ground = H - 34;
+  const x = sizeCanvas(cv, W, H), ink = inkRGB(), dk = isDarkHome();
+  const byArea = new Map();
+  for (const n of ctx.notes()) {
+    if (n.status !== 'done' || !n.cluster) continue;
+    const a = byArea.get(n.cluster) || { name: n.cluster, notes: [], last: 0 };
+    a.notes.push(n); a.last = Math.max(a.last, n.created, ...(n.reps || []).map(r => r.at)); byArea.set(n.cluster, a);
+  }
+  const areas = areaOrder().map(n => byArea.get(n)).filter(Boolean).slice(0, 12);
+  x.fillStyle = dk ? 'rgba(118,118,128,.16)' : 'rgba(120,100,70,.10)';
+  x.beginPath(); x.roundRect(0, ground, W, H - ground, 10); x.fill();
+  gardenHits = [];
+  $('gardenNote').textContent = areas.length ? '· tap a plant to see its days' : '';
+  if (!areas.length) {
+    x.fillStyle = `rgba(${ink},.5)`; x.font = '14px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'; x.textAlign = 'center';
+    x.fillText('Your garden starts with your first sorted thought.', W / 2, ground / 2 + 10); x.textAlign = 'left';
+    return;
+  }
+  const step = W / areas.length;
+  areas.forEach((a, i) => {
+    const cx = step * (i + .5), rgb = areaRGB(a.name), resting = Date.now() - a.last > 21 * DAY;
+    const fade = resting ? .32 : 1, dim = focusArea && focusArea !== a.name ? .25 : 1;
+    const notes = a.notes.slice(-36), hgt = Math.min(ground - 26, 26 + notes.length * 3.4);
+    let q = 17 + i * 31; const R = () => { q = (q * 16807) % 2147483647; return (q - 1) / 2147483646; };
+    x.globalAlpha = fade * dim;
+    x.strokeStyle = `rgb(${rgb})`; x.lineWidth = 2.6; x.lineCap = 'round';
+    const sway = (R() - .5) * 18;
+    x.beginPath(); x.moveTo(cx, ground); x.bezierCurveTo(cx - 10 + sway, ground - hgt * .4, cx + 10 + sway, ground - hgt * .7, cx + sway * .5, ground - hgt); x.stroke();
+    notes.forEach((n, k) => {
+      const t = (k + 1) / (notes.length + 1), y = ground - hgt * t, side = k % 2 ? 1 : -1;
+      const stemX = cx + sway * t * .6, len = 7 + Math.min(10, (n.text || '').length / 40);
+      const rem = (n.type || 'remember') === 'remember';
+      if (rem && (n.rung || 1) >= 3) {
+        const big = n.rung >= 5 ? 1.4 : 1, fx = stemX + side * len, r0 = 4.2 * big;
+        x.fillStyle = `rgba(${rgb},.95)`;
+        for (let p = 0; p < 5; p++) { const an = p / 5 * 6.283 + R(); x.beginPath(); x.ellipse(fx + Math.cos(an) * r0, y + Math.sin(an) * r0, 3.4 * big, 2 * big, an, 0, 6.283); x.fill(); }
+        x.fillStyle = dk ? '#fffbe8' : '#fff7e0'; x.beginPath(); x.arc(fx, y, 2.2 * big, 0, 6.283); x.fill();
+      } else {
+        x.fillStyle = `rgba(${rgb},${rem ? .7 : .45})`;
+        x.beginPath(); x.ellipse(stemX + side * len * .55, y, len * .62, 3.2, side * .5, 0, 6.283); x.fill();
+      }
+    });
+    x.globalAlpha = dim;
+    x.fillStyle = `rgba(${ink},${resting ? .45 : .75})`; x.font = '12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'; x.textAlign = 'center';
+    x.fillText(a.name + (resting ? ' · resting' : ''), cx, ground + 21); x.textAlign = 'left';
+    x.globalAlpha = 1;
+    gardenHits.push({ x0: cx - step / 2, x1: cx + step / 2, name: a.name });
+  });
 }
 
 // ---------- threads in development ----------
@@ -532,11 +671,16 @@ export function refreshPanels() { if (ctx) { renderGap(); renderHard(); } }
 export async function reloadWall() { if (!ctx) return; if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage(); paintWall(); syncSettingsUI(); renderGrid(); }
 
 export function onResize() { if (ctx) { paintWall(); renderGrid(); } }
-export function onTheme() { if (ctx) { paintWall(); renderGrid(); renderThreads(); } }
+export function onTheme() { if (ctx) { miniCache.clear(); paintWall(); renderGrid(); renderThreads(); } }
 
 export async function initHome(c) {
   ctx = c;
   for (const b of document.querySelectorAll('#hSeg span')) b.onclick = () => { view = b.dataset.v; renderGrid(); };
+  $('garden').addEventListener('click', e => {
+    const r = $('garden').getBoundingClientRect(), px = e.clientX - r.left;
+    const hit = gardenHits.find(h => px >= h.x0 && px < h.x1);
+    if (hit) { focusArea = focusArea === hit.name ? null : hit.name; renderGrid(); renderThreads(); }
+  });
   $('repStart').onclick = startReps;
   $('tbReps').onclick = startReps;
   $('repClose').onclick = closeReps;
