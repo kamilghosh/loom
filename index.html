@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Loom">
+<meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151514" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<title>Loom</title>
+</head>
+<body>
+
+<!-- WRITE: the blank page -->
+<section id="write" class="view active">
+  <canvas id="paper"></canvas>
+  <button id="toWeb" class="ghost corner tr" aria-label="Open the web of thoughts">
+    <svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="17" r="2"/><path d="M7.7 8.2l3 7M16.6 7.6l-3.4 7.7M8 7l8-.8"/></svg>
+    <span id="count"></span>
+  </button>
+  <button id="undo" class="ghost corner bl hidden" aria-label="Undo last stroke">
+    <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg>
+  </button>
+  <button id="file" class="pill corner br hidden" aria-label="Keep this thought">keep</button>
+</section>
+
+<!-- WEB: the map of everything -->
+<section id="web" class="view">
+  <canvas id="map"></canvas>
+  <div class="topbar">
+    <button id="toWrite" class="ghost" aria-label="Back to the page">
+      <svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>
+    </button>
+    <input id="search" type="search" placeholder="search" autocomplete="off" autocorrect="off" spellcheck="false">
+    <button id="menu" class="ghost" aria-label="Settings">
+      <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
+    </button>
+  </div>
+  <p id="empty" class="hint hidden">Nothing here yet. Write something on the page.</p>
+</section>
+
+<!-- Thought detail -->
+<div id="sheet" class="sheet hidden" role="dialog">
+  <div class="sheet-card">
+    <canvas id="sheetInk"></canvas>
+    <p id="sheetText" class="text"></p>
+    <div class="meta"><span id="sheetCluster" class="chip"></span><span id="sheetDate"></span></div>
+    <div id="sheetLinks" class="links"></div>
+    <div class="row end"><button id="sheetDelete" class="quiet danger">delete</button></div>
+  </div>
+</div>
+
+<!-- Settings -->
+<div id="settings" class="sheet hidden" role="dialog">
+  <div class="sheet-card">
+    <h2>Loom</h2>
+    <label class="field">Anthropic API key
+      <input id="apiKey" type="password" placeholder="sk-ant-..." autocomplete="off">
+      <small>Stays on this iPad. Used to read your handwriting and connect thoughts.</small>
+    </label>
+    <label class="toggle"><input id="fingerDraw" type="checkbox"> Write with finger too</label>
+    <div class="row">
+      <button id="reweave" class="quiet">Re-weave everything</button>
+      <button id="exportBtn" class="quiet">Back up</button>
+      <label class="quiet filebtn">Restore<input id="importFile" type="file" accept="application/json"></label>
+    </div>
+    <p id="status" class="small"></p>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
