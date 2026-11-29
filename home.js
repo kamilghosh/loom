@@ -368,18 +368,8 @@ const hashSeed = str => { let h = 2166136261; for (const c of str) h = Math.imul
 const rng = seed => () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
 const HAND = '"Caveat", "Bradley Hand", "Segoe Print", cursive';
 
-function bedPath(x0, y0, x1, y1, seed) {
-  const r = rng(seed), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2, pts = [];
-  for (let i = 0; i < 14; i++) { const an = i / 14 * 6.283, k = .82 + r() * .2; pts.push([cx + Math.cos(an) * rx * k, cy + Math.sin(an) * ry * k]); }
-  const p = new Path2D();
-  for (let i = 0; i <= pts.length; i++) {
-    const a = pts[i % pts.length], b = pts[(i + 1) % pts.length], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    i ? p.quadraticCurveTo(a[0], a[1], m[0], m[1]) : p.moveTo(m[0], m[1]);
-  }
-  p.closePath();
-  return { p, cx, cy, rx, ry };
-}
-
+// The whole sheet is planted. Curving paths cut it into beds; each area is a loose drift
+// of fine colored-pencil marks that bleeds into its neighbours, as in hand-drawn planting plans.
 function renderPlan() {
   const cv = $('garden'); if (!cv) return;
   const byArea = new Map();
@@ -389,67 +379,117 @@ function renderPlan() {
     a.notes.push(n); a.last = Math.max(a.last, n.created, ...(n.reps || []).map(r => r.at)); byArea.set(n.cluster, a);
   }
   const areas = areaOrder().map(n => byArea.get(n)).filter(Boolean).slice(0, 12);
-  const W = Math.max(300, cv.parentElement.clientWidth), cols = Math.max(1, Math.min(4, Math.ceil(Math.sqrt(areas.length * 1.6))));
-  const rows = Math.max(1, Math.ceil(areas.length / cols)), top = 40, rowH = Math.max(150, Math.min(200, W / cols * .62)), H = top + rows * rowH + 16;
-  const x = sizeCanvas(cv, W, H), d = devicePixelRatio || 1;
-  // warm paper, always, like an architect's sheet
-  x.fillStyle = '#f7f3ea'; x.beginPath(); x.roundRect(0, 0, W, H, 12); x.fill();
+  const W = Math.max(300, cv.parentElement.clientWidth), H = Math.round(Math.max(260, Math.min(380, W * .5)));
+  const x = sizeCanvas(cv, W, H), d = devicePixelRatio || 1, ink = '52,44,34';
+  x.fillStyle = '#f6f1e6'; x.beginPath(); x.roundRect(0, 0, W, H, 12); x.fill();
   const grain = rng(3);
-  for (let i = 0; i < W * H / 260; i++) { x.fillStyle = `rgba(120,100,70,${grain() * .05})`; x.fillRect(grain() * W, grain() * H, 1, 1); }
-  x.font = `600 21px ${HAND}`; x.fillStyle = 'rgba(40,32,24,.85)';
-  const now = new Date();
-  x.fillText(`planting plan · ${MONTHS[now.getMonth()]} ${now.getFullYear()}`, 14, 27);
+  for (let i = 0; i < W * H / 220; i++) { x.fillStyle = `rgba(120,100,70,${grain() * .045})`; x.fillRect(grain() * W, grain() * H, 1, 1); }
   gardenHits = [];
-  $('gardenNote').textContent = areas.length ? '· tap a bed to see its days' : '';
+  $('gardenNote').textContent = areas.length ? '· tap a patch to see its days' : '';
+
+  // Planting area: an irregular, lobed outline inset from the sheet.
+  const m = 16, edge = new Path2D(), er = rng(11), pts = [];
+  for (let i = 0; i < 12; i++) {
+    const an = i / 12 * 6.283, k = .84 + er() * .16, rx = (W / 2 - m) * k, ry = (H / 2 - m) * k;
+    const sq = v => Math.sign(v) * Math.pow(Math.abs(v), .7);
+    pts.push([W / 2 + sq(Math.cos(an)) * rx, H / 2 + sq(Math.sin(an)) * ry]);
+  }
+  pts.forEach((pt, i) => { const nx = pts[(i + 1) % pts.length], mid = [(pt[0] + nx[0]) / 2, (pt[1] + nx[1]) / 2]; i ? edge.quadraticCurveTo(pt[0], pt[1], mid[0], mid[1]) : edge.moveTo(mid[0], mid[1]); });
+  edge.closePath();
+  const paths = [new Path2D(), new Path2D()];
+  paths[0].moveTo(-10, H * .64); paths[0].bezierCurveTo(W * .3, H * .4, W * .62, H * .84, W + 10, H * .52);
+  paths[1].moveTo(W * .6, -10); paths[1].bezierCurveTo(W * .52, H * .35, W * .74, H * .6, W * .66, H + 10);
+  const PW = Math.max(11, W / 64);
+  const onPath = (px, py) => { x.lineWidth = PW + 5; return paths.some(p => x.isPointInStroke(p, px * d, py * d)); };
+  const inBed = (px, py) => x.isPointInPath(edge, px * d, py * d) && !onPath(px, py);
+
   if (!areas.length) {
-    x.font = `500 20px ${HAND}`; x.fillStyle = 'rgba(40,32,24,.55)'; x.textAlign = 'center';
-    x.fillText('your first bed appears with your first sorted thought', W / 2, H / 2 + 8); x.textAlign = 'left';
+    x.strokeStyle = `rgba(${ink},.5)`; x.lineWidth = 1; x.stroke(edge);
+    x.font = `500 20px ${HAND}`; x.fillStyle = `rgba(${ink},.55)`; x.textAlign = 'center';
+    x.fillText('your first patch appears with your first sorted thought', W / 2, H / 2 + 6); x.textAlign = 'left';
     return;
   }
-  const cw = W / cols, ink = '40,32,24';
-  areas.forEach((a, i) => {
-    const c = i % cols, rI = Math.floor(i / cols), r0 = rng(hashSeed(a.name));
-    // Beds grow with what's planted in them: a new area is a small bed, a rich one fills its plot.
-    const fill = .42 + .58 * Math.min(1, Math.sqrt(a.notes.length / 40));
-    const pw = (cw - 24) * fill, ph = (rowH - 22) * fill, pcx = c * cw + cw / 2 + (r0() - .5) * (cw - 24 - pw) * .6;
-    const pcy = top + rI * rowH + 16 + (rowH - 22) / 2 + (r0() - .5) * (rowH - 22 - ph) * .5;
-    const x0 = pcx - pw / 2, x1 = pcx + pw / 2, y0 = pcy - ph / 2, y1 = pcy + ph / 2;
-    const b = bedPath(x0, y0, x1, y1, hashSeed(a.name + 'bed'));
-    const col = areaRGB(a.name), resting = Date.now() - a.last > 21 * DAY, dim = focusArea && focusArea !== a.name ? .3 : 1;
-    x.globalAlpha = dim;
-    x.save(); x.clip(b.p);
-    x.fillStyle = `rgba(${col},${resting ? .04 : .09})`; x.fill(b.p);
-    const placed = [], notes = a.notes.slice(-60);
-    for (const n of notes) {
-      const r = rng(hashSeed(n.id)), type = n.type || 'remember', rung = Math.min(5, n.rung || 1);
-      const sz = type === 'remember' ? 4.5 + rung * 2 : type === 'thought' ? 5.5 + r() * 3.5 : 3.8;
-      let px, py, tries = 0;
-      do { px = b.cx + (r() * 2 - 1) * b.rx * .92; py = b.cy + (r() * 2 - 1) * b.ry * .92; tries++; }
-      while ((!x.isPointInPath(b.p, px * d, py * d) || placed.some(q => Math.hypot(q[0] - px, q[1] - py) < (q[2] + sz) * .85)) && tries < 40);
-      placed.push([px, py, sz]);
-      const al = resting ? .3 : .82;
-      const pencil = (draw, n2 = 2, jit = 1) => { for (let k = 0; k < n2; k++) { x.save(); x.translate((r() - .5) * jit, (r() - .5) * jit); x.strokeStyle = `rgba(${col},${al})`; draw(); x.restore(); } };
-      x.lineWidth = 1.1; x.lineCap = 'round';
+
+  // Each area owns a patch sized by how much you've written there (weighted, with wavy borders),
+  // and the marks in it follow that area's real mix of reps, thoughts and to-dos.
+  const info = areas.map((a, i) => {
+    const r0 = rng(hashSeed(a.name)), k = (i + .5) / areas.length, an = i * 2.39996 + r0() * .5, rad = Math.sqrt(k) * .42;
+    const notes = a.notes.slice(-80);
+    return {
+      a, cx: W / 2 + Math.cos(an) * rad * (W - 2 * m), cy: H / 2 + Math.sin(an) * rad * (H - 2 * m),
+      w: Math.sqrt(Math.max(1, a.notes.length)), notes, col: areaRGB(a.name),
+      resting: Date.now() - a.last > 21 * DAY, dim: focusArea && focusArea !== a.name ? .2 : 1,
+      phase: r0() * 6.283, sx: 0, sy: 0, cnt: 0,
+    };
+  });
+  const S = Math.max(8, Math.min(11, W / 70)), jr = rng(7);
+  let idx = 0;
+  for (let gy = m; gy < H - m; gy += S * .9) {
+    for (let gx = m + ((gy / S) % 2) * S / 2; gx < W - m; gx += S) {
+      idx++;
+      const px = gx + (jr() - .5) * S * .7, py = gy + (jr() - .5) * S * .7;
+      if (!inBed(px, py)) continue;
+      let best = null, bd = Infinity;
+      for (const t of info) {
+        const wob = Math.sin(px * .045 + t.phase) * 14 + Math.sin(py * .06 + t.phase * 2) * 12 + Math.sin((px - py) * .03 + t.phase) * 10;
+        const dd = (Math.hypot(px - t.cx, py - t.cy) + wob) / t.w;
+        if (dd < bd) { bd = dd; best = t; }
+      }
+      const t = best; t.sx += px; t.sy += py; t.cnt++;
+      const r = rng(idx * 7919 + 13), n = t.notes[Math.floor(r() * t.notes.length)];
+      const type = n.type || 'remember', rung = Math.min(5, n.rung || 1);
+      const sz = type === 'remember' ? 1.8 + rung * .75 : type === 'thought' ? 2.2 + r() * 1.6 : 1.9;
+      const al = (t.resting ? .32 : .8) * t.dim, col = t.col;
+      x.lineCap = 'round'; x.lineWidth = .8;
+      const pencil = (draw, k = 2, jit = .6) => { for (let j = 0; j < k; j++) { x.save(); x.translate((r() - .5) * jit, (r() - .5) * jit); x.strokeStyle = `rgba(${col},${al})`; draw(); x.restore(); } };
       if (type === 'remember') {
-        for (let ring = 0; ring < Math.min(4, rung); ring++) { const rad = sz * (1 - ring * .22), rot = r() * 3; pencil(() => { x.beginPath(); x.ellipse(px, py, rad, rad * .92, rot, 0, 6.283); x.stroke(); }); }
-        if (rung >= 4) { x.fillStyle = `rgba(${col},${al})`; x.beginPath(); x.arc(px, py, 1.8, 0, 6.283); x.fill(); }
+        for (let ring = 0; ring < Math.min(3, rung); ring++) { const rad = sz * (1 - ring * .32), rot = r() * 3; pencil(() => { x.beginPath(); x.ellipse(px, py, rad, rad * .88, rot, 0, 6.283); x.stroke(); }); }
+        if (rung >= 4) { x.fillStyle = `rgba(${col},${al})`; x.beginPath(); x.arc(px, py, 1, 0, 6.283); x.fill(); }
       } else if (type === 'thought') {
-        pencil(() => { x.beginPath(); x.ellipse(px, py, sz, sz * .9, 0, 0, 6.283); x.stroke(); }, 2, 1.2);
-        x.strokeStyle = `rgba(${col},${al * .55})`; x.lineWidth = .9; x.beginPath();
-        for (let hh = -sz; hh < sz; hh += 2.4) { x.moveTo(px + hh, py - sz * .7); x.lineTo(px + hh + sz * .5, py + sz * .7); }
-        x.stroke();
+        x.fillStyle = `rgba(${col},${al * .4})`; x.beginPath(); x.ellipse(px, py, sz, sz * .85, r() * 3, 0, 6.283); x.fill();
+        pencil(() => { x.beginPath(); x.ellipse(px, py, sz, sz * .85, 0, 0, 6.283); x.stroke(); }, 1, .5);
       } else {
-        pencil(() => { x.beginPath(); x.moveTo(px - sz, py - sz); x.lineTo(px + sz, py + sz); x.moveTo(px + sz, py - sz); x.lineTo(px - sz, py + sz); x.stroke(); }, 2, .8);
+        pencil(() => { x.beginPath(); x.moveTo(px - sz, py - sz); x.lineTo(px + sz, py + sz); x.moveTo(px + sz, py - sz); x.lineTo(px - sz, py + sz); x.stroke(); }, 1, .4);
       }
     }
+  }
+  for (const t of info) if (t.cnt) gardenHits.push({ cx: t.sx / t.cnt, cy: t.sy / t.cnt, r: Math.sqrt(t.cnt) * S * .7, name: t.a.name, col: t.col, resting: t.resting, dim: t.dim });
+
+  // Ink: the planting edge and both edges of each path, drawn lightly twice like a pen sketch.
+  const rr = rng(21);
+  for (let k = 0; k < 2; k++) {
+    x.save(); x.translate((rr() - .5) * 1, (rr() - .5) * 1);
+    x.strokeStyle = `rgba(${ink},.55)`; x.lineWidth = .9; x.stroke(edge);
+    for (const p of paths) {
+      x.save(); x.clip(edge);
+      x.lineWidth = PW + 1.8; x.strokeStyle = `rgba(${ink},.5)`; x.stroke(p);
+      x.lineWidth = PW; x.strokeStyle = '#f6f1e6'; x.stroke(p);
+      x.restore();
+    }
     x.restore();
-    const rr = rng(hashSeed(a.name + 'ink'));
-    for (let k = 0; k < 2; k++) { x.save(); x.translate((rr() - .5) * 1.4, (rr() - .5) * 1.4); x.strokeStyle = `rgba(${ink},${resting ? .35 : .75})`; x.lineWidth = 1.3; x.stroke(b.p); x.restore(); }
-    x.font = `700 18px ${HAND}`; x.fillStyle = `rgba(${col},${resting ? .5 : 1})`;
-    x.fillText(a.name + (resting ? ' (resting)' : ''), x0 + 6, y0 + 2);
+  }
+  // Gravel: a few dots along the paths.
+  x.save(); x.clip(edge); x.fillStyle = `rgba(${ink},.18)`;
+  const gr = rng(5);
+  for (let i = 0; i < 220; i++) { const px = gr() * W, py = gr() * H; x.lineWidth = PW - 4; if (paths.some(p => x.isPointInStroke(p, px * d, py * d))) { x.beginPath(); x.arc(px, py, .7, 0, 6.283); x.fill(); } }
+  x.restore();
+
+  // Handwritten labels on a scrap of paper at the heart of each patch, nudged apart.
+  x.font = `700 16px ${HAND}`;
+  const boxes = [];
+  for (const h of gardenHits.sort((p, q) => q.r - p.r)) {
+    const label = h.name + (h.resting ? ' (resting)' : ''), tw = x.measureText(label).width + 10, th = 18;
+    let lx = Math.min(W - tw - 6, Math.max(6, h.cx - tw / 2)), ly = Math.min(H - 26, Math.max(6, h.cy - th / 2));
+    for (let k = 0; k < 12 && boxes.some(b => lx < b[0] + b[2] && lx + tw > b[0] && ly < b[1] + b[3] && ly + th > b[1]); k++) ly += (k % 2 ? -1 : 1) * (k + 1) * 10;
+    boxes.push([lx, ly, tw, th]);
+    x.globalAlpha = h.dim;
+    x.fillStyle = 'rgba(246,241,230,.88)'; x.beginPath(); x.roundRect(lx, ly, tw, th, 5); x.fill();
+    x.fillStyle = `rgba(${h.col},${h.resting ? .55 : 1})`; x.fillText(label, lx + 5, ly + 14);
     x.globalAlpha = 1;
-    gardenHits.push({ path: b.p, name: a.name });
-  });
+  }
+  x.font = `600 18px ${HAND}`; x.fillStyle = `rgba(${ink},.75)`;
+  const now = new Date();
+  x.fillText(`planting plan · ${MONTHS[now.getMonth()]} ${now.getFullYear()}`, 14, H - 10);
 }
 
 // ---------- threads in development ----------
@@ -796,7 +836,9 @@ export async function initHome(c) {
   $('garden').addEventListener('click', e => {
     const r = $('garden').getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
     const gx = $('garden').getContext('2d'), d = devicePixelRatio || 1;
-    const hit = gardenHits.find(h => h.path ? gx.isPointInPath(h.path, px * d, py * d) : px >= h.x0 && px < h.x1);
+    const hit = gardenStyle() === 'plan'
+      ? gardenHits.map(h => ({ h, dd: Math.hypot(h.cx - px, h.cy - py) / h.r })).filter(o => o.dd < 1.2).sort((p, q) => p.dd - q.dd)[0]?.h
+      : gardenHits.find(h => px >= h.x0 && px < h.x1);
     if (hit) { focusArea = focusArea === hit.name ? null : hit.name; renderGrid(); renderThreads(); }
   });
   $('repStart').onclick = startReps;
