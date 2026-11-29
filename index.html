@@ -27,14 +27,16 @@
         <h1 class="h-title">Today</h1>
       </header>
 
-      <div class="g">
+      <div class="g cal-card" id="calCard">
         <div class="g-head">
           <span class="g-h"><span id="yrLabel"></span> <span id="dayCount" class="s2"></span></span>
           <div class="seg" id="hSeg"><span data-v="year" class="on">Year</span><span data-v="month">Month</span></div>
         </div>
         <div id="hGrid"></div>
-        <p id="hHover" class="s2 h-hover">Tap a day to see what you thought about</p>
-        <div id="hLegend" class="h-legend s2"></div>
+        <div class="cal-floor">
+          <p id="hHover" class="s2 h-hover">Tap a day to see what you thought about</p>
+          <div id="hLegend" class="h-legend s2"></div>
+        </div>
       </div>
 
       <div class="g">
@@ -186,6 +188,11 @@
           <button data-wall="plain" class="sw sw-plain"><i></i>Plain</button>
           <button data-wall="image" class="sw sw-image"><i></i>Your image</button>
         </div>
+      </div>
+    </div>
+    <div class="grp" style="margin-top:10px">
+      <div class="grp-row"><span>Calendar</span>
+        <div class="seg" id="calSeg"><span data-cal="blue">Blue grid</span><span data-cal="glass">Glass</span></div>
       </div>
     </div>
     <input id="wallFile" type="file" accept="image/*" hidden>

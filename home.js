@@ -144,7 +144,11 @@ function dayCaption(t, s) {
 }
 
 const shown = s => s && (!focusArea || s.areas[focusArea]);
-const inkRGB = () => isDarkHome() ? '245,245,247' : '29,29,31';
+// Calendar style: a glowing blue wall with a black grid (default), or plain glass.
+const blueCal = () => (ctx.settings().calStyle || 'blue') === 'blue';
+const SIL = '4,6,26'; // silhouette black for the blue wall
+const inkRGB = () => blueCal() ? SIL : isDarkHome() ? '245,245,247' : '29,29,31';
+const panelInk = () => isDarkHome() ? '245,245,247' : '29,29,31';
 
 function sizeCanvas(cv, W, H) {
   const d = devicePixelRatio || 1;
@@ -161,13 +165,20 @@ function drawTapestry(cv, stats) {
   const cw = W / cols, rh = Math.max(9, Math.min(18, cw * 1.25)), H = top + rh * 7 + 4;
   const x = sizeCanvas(cv, W, H), today = startOfDay(Date.now()), ink = inkRGB();
   x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
-  x.fillStyle = `rgba(${ink},.45)`;
+  x.fillStyle = blueCal() ? 'rgba(225,232,255,.75)' : `rgba(${ink},.45)`;
   for (let m = 0; m < 12; m++) {
     const d = new Date(year, m, 1), idx = Math.round((d - jan1) / DAY) + off;
     x.fillText(MONTHS[m], Math.floor(idx / 7) * cw + 1, 11);
   }
-  x.strokeStyle = `rgba(${ink},.07)`; x.lineWidth = 1;
-  for (let c = 0; c <= cols; c++) { x.beginPath(); x.moveTo(c * cw + .5, top); x.lineTo(c * cw + .5, top + rh * 7); x.stroke(); }
+  const blue = blueCal();
+  if (blue) {
+    x.strokeStyle = 'rgba(2,4,20,.62)'; x.lineWidth = 1.2;
+    for (let c = 0; c <= cols; c++) { x.beginPath(); x.moveTo(c * cw + .5, top); x.lineTo(c * cw + .5, top + rh * 7); x.stroke(); }
+    for (let r = 0; r <= 7; r++) { x.beginPath(); x.moveTo(0, top + r * rh + .5); x.lineTo(W, top + r * rh + .5); x.stroke(); }
+  } else {
+    x.strokeStyle = `rgba(${ink},.07)`; x.lineWidth = 1;
+    for (let c = 0; c <= cols; c++) { x.beginPath(); x.moveTo(c * cw + .5, top); x.lineTo(c * cw + .5, top + rh * 7); x.stroke(); }
+  }
   const cells = [];
   for (let t = jan1.getTime(), i = 0; new Date(t).getFullYear() === year; t = startOfDay(t + DAY * 1.5), i++) {
     const idx = i + off, col = Math.floor(idx / 7), row = idx % 7, X = col * cw, Y = top + row * rh;
@@ -175,24 +186,27 @@ function drawTapestry(cv, stats) {
     cells.push({ X, Y, w: cw, h: rh, t, s });
     if (t > today) continue;
     if (!shown(s)) {
-      x.strokeStyle = `rgba(${ink},.1)`; x.lineWidth = 1;
-      x.beginPath(); x.moveTo(X + 2, Y + rh / 2); x.lineTo(X + cw - 2, Y + rh / 2); x.stroke();
+      if (!blue) {
+        x.strokeStyle = `rgba(${ink},.1)`; x.lineWidth = 1;
+        x.beginPath(); x.moveTo(X + 2, Y + rh / 2); x.lineTo(X + cw - 2, Y + rh / 2); x.stroke();
+      }
     } else {
-      const area = focusArea || s.top, rgb = area ? areaRGB(area) : '142,142,147';
-      const k = 2 + Math.round(s.lv * 1.2), th = (rh - 2) / k, a = .5 + s.lv * .12;
+      const area = focusArea || s.top, rgb = blue ? SIL : area ? areaRGB(area) : '142,142,147';
+      const k = 2 + Math.round(s.lv * 1.2), th = (rh - 2) / k, a = blue ? .55 + s.lv * .1 : .5 + s.lv * .12;
       x.lineCap = 'round';
       for (let j = 0; j < k; j++) {
         const y = Y + 1 + th * (j + .5), over = (j + col) % 2 === 0;
         x.strokeStyle = `rgba(${rgb},${a})`; x.lineWidth = Math.max(1.2, th * .78);
         x.beginPath(); x.moveTo(X + 1.5, y); x.quadraticCurveTo(X + cw / 2, y + (over ? -1 : 1), X + cw - 1.5, y); x.stroke();
       }
-      if (s.knot) { x.fillStyle = `rgba(${ink},.9)`; x.beginPath(); x.arc(X + cw / 2, Y + rh / 2, Math.max(1.4, cw / 7), 0, 6.283); x.fill(); }
+      const mark = blue ? '200,220,255' : ink;
+      if (s.knot) { x.fillStyle = `rgba(${mark},.95)`; x.beginPath(); x.arc(X + cw / 2, Y + rh / 2, Math.max(1.4, cw / 7), 0, 6.283); x.fill(); }
       if (s.sketch) {
-        x.strokeStyle = `rgba(${ink},.85)`; x.lineWidth = 1.1;
+        x.strokeStyle = `rgba(${mark},.9)`; x.lineWidth = 1.1;
         x.beginPath(); x.moveTo(X + cw * .22, Y + rh * .72); x.lineTo(X + cw * .5, Y + rh * .28); x.lineTo(X + cw * .78, Y + rh * .72); x.stroke();
       }
     }
-    if (t === today) { x.strokeStyle = '#0A84FF'; x.lineWidth = 1.5; x.beginPath(); x.roundRect(X + .75, Y + .75, cw - 1.5, rh - 1.5, 3); x.stroke(); }
+    if (t === today) { x.strokeStyle = blue ? '#ffffff' : '#0A84FF'; x.lineWidth = 1.5; x.beginPath(); x.roundRect(X + .75, Y + .75, cw - 1.5, rh - 1.5, 3); x.stroke(); }
   }
   return cells;
 }
@@ -200,7 +214,7 @@ function drawTapestry(cv, stats) {
 // Month: an ink calendar. Each day shows a miniature of what you wrote or drew, in your own hand.
 const miniCache = new Map();
 function miniInk(n, w, h) {
-  const key = `${n.id}|${Math.round(w)}|${Math.round(h)}|${isDarkHome() ? 'd' : 'l'}`;
+  const key = `${n.id}|${Math.round(w)}|${Math.round(h)}|${inkRGB()}`;
   let c = miniCache.get(key);
   if (!c) { const d = devicePixelRatio || 1; c = renderNote(n, { maxW: w * d, maxH: h * d, color: `rgb(${inkRGB()})` }); miniCache.set(key, c); }
   return c;
@@ -212,8 +226,9 @@ function drawInkMonth(cv, stats) {
   const W = Math.max(300, cv.parentElement.clientWidth), gap = 6, head = 18, cw = (W - gap * 6) / 7;
   const ch = Math.max(64, Math.min(110, cw * .78)), H = head + rows * (ch + gap);
   const x = sizeCanvas(cv, W, H), today = startOfDay(Date.now()), ink = inkRGB(), dk = isDarkHome();
+  const blue = blueCal();
   x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'; x.textAlign = 'center';
-  x.fillStyle = `rgba(${ink},.45)`;
+  x.fillStyle = blue ? 'rgba(225,232,255,.75)' : `rgba(${ink},.45)`;
   ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].forEach((d, i) => x.fillText(d, i * (cw + gap) + cw / 2, 11));
   x.textAlign = 'left';
   const cells = [];
@@ -221,9 +236,15 @@ function drawInkMonth(cv, stats) {
     const t = new Date(now.getFullYear(), now.getMonth(), d).getTime(), idx = lead + d - 1;
     const X = (idx % 7) * (cw + gap), Y = head + Math.floor(idx / 7) * (ch + gap), s = stats.get(dayKey(t));
     cells.push({ X, Y, w: cw, h: ch, t, s });
-    x.fillStyle = dk ? 'rgba(118,118,128,.18)' : 'rgba(255,255,255,.55)';
-    x.beginPath(); x.roundRect(X, Y, cw, ch, 10); x.fill();
-    if (t === today) { x.strokeStyle = '#0A84FF'; x.lineWidth = 1.5; x.stroke(); }
+    if (blue) {
+      x.strokeStyle = 'rgba(2,4,20,.62)'; x.lineWidth = 1.4;
+      x.beginPath(); x.rect(X - gap / 2, Y - gap / 2, cw + gap, ch + gap); x.stroke();
+      if (t === today) { x.strokeStyle = '#ffffff'; x.lineWidth = 1.5; x.beginPath(); x.rect(X + 1, Y + 1, cw - 2, ch - 2); x.stroke(); }
+    } else {
+      x.fillStyle = dk ? 'rgba(118,118,128,.18)' : 'rgba(255,255,255,.55)';
+      x.beginPath(); x.roundRect(X, Y, cw, ch, 10); x.fill();
+      if (t === today) { x.strokeStyle = '#0A84FF'; x.lineWidth = 1.5; x.stroke(); }
+    }
     x.fillStyle = `rgba(${ink},${t > today ? .3 : .6})`; x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
     x.fillText(String(d), X + 7, Y + 15);
     if (!shown(s)) continue;
@@ -267,6 +288,7 @@ function renderGrid() {
       if (list.length) ctx.openSheet(list[0]);
     });
   }
+  $('calCard').classList.toggle('blue', blueCal());
   const stats = dayStats(), now = new Date(), year = now.getFullYear();
   gridCells = view === 'year' ? drawTapestry(cv, stats) : drawInkMonth(cv, stats);
   let count = 0; for (const [k, s] of stats) if (s.notes || s.reps) count++;
@@ -287,7 +309,7 @@ let gardenHits = [];
 function renderGarden() {
   const cv = $('garden'); if (!cv) return;
   const W = Math.max(300, cv.parentElement.clientWidth), H = 220, ground = H - 34;
-  const x = sizeCanvas(cv, W, H), ink = inkRGB(), dk = isDarkHome();
+  const x = sizeCanvas(cv, W, H), ink = panelInk(), dk = isDarkHome();
   const byArea = new Map();
   for (const n of ctx.notes()) {
     if (n.status !== 'done' || !n.cluster) continue;
@@ -657,6 +679,7 @@ function syncSettingsUI() {
   const s = ctx.settings();
   for (const b of document.querySelectorAll('[data-wall]')) b.classList.toggle('on', b.dataset.wall === (s.wallpaper || 'bloom'));
   for (const b of document.querySelectorAll('[data-look]')) b.classList.toggle('on', b.dataset.look === (s.appearance || 'auto'));
+  for (const b of document.querySelectorAll('[data-cal]')) b.classList.toggle('on', b.dataset.cal === (s.calStyle || 'blue'));
 }
 
 // ---------- public ----------
@@ -707,6 +730,9 @@ export async function initHome(c) {
     await ctx.saveSettings({ wallpaper: b.dataset.wall }); paintWall(); syncSettingsUI();
   };
   $('wallFile').onchange = e => { const f = e.target.files[0]; if (f) setWallFromFile(f).catch(() => ctx.toast('couldn\'t use that image')); e.target.value = ''; };
+  for (const b of document.querySelectorAll('[data-cal]')) b.onclick = async () => {
+    await ctx.saveSettings({ calStyle: b.dataset.cal }); miniCache.clear(); syncSettingsUI(); renderGrid();
+  };
   for (const b of document.querySelectorAll('[data-look]')) b.onclick = async () => {
     await ctx.saveSettings({ appearance: b.dataset.look }); paintWall(); renderGrid(); syncSettingsUI(); ctx.onAppearance?.();
   };
