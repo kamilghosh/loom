@@ -1,7 +1,7 @@
-import { db, initStorage } from './db.js';
+import { db, initStorage, watch } from './db.js';
 import { BASE_WIDTH, drawStroke, setupInk, normalize, renderNote } from './ink.js';
 import { fileNote, reweave, claudeSampler } from './ai.js';
-import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme } from './home.js';
+import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall } from './home.js';
 
 const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -789,6 +789,33 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     openSheet,
     openSettings: () => $('menu').onclick(),
     toast,
+  });
+
+  // Live updates: what you write on one device appears on the others that are open.
+  let redraw = 0;
+  const changed = () => {
+    cancelAnimationFrame(redraw);
+    redraw = requestAnimationFrame(() => { web.dirty = true; updateCount(); refreshHome(); web.kick(); });
+  };
+  watch({
+    onNote: remote => {
+      remote.kind ||= 'ink'; remote.reps ||= [];
+      const mine = notes.find(n => n.id === remote.id);
+      if (mine) Object.assign(mine, remote); else { notes.push(remote); notes.sort((a, b) => a.created - b.created); }
+      web.sprites.delete(remote.id);
+      changed();
+    },
+    onRemove: id => {
+      if (!notes.some(n => n.id === id)) return;
+      notes = notes.filter(n => n.id !== id);
+      web.sprites.delete(id);
+      changed();
+    },
+    onKV: (key, value) => {
+      if (key === 'settings' && value) { const keep = settings.apiKey; settings = { ...settings, ...value, apiKey: keep }; reloadWall(); refreshHome(); }
+      else if (key === 'wallpaper') reloadWall();
+      else if (key === 'gap' || key === 'hard') refreshPanels();
+    },
   });
   if (engine === 'key') processQueue();
   if (!window.claude && 'serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});

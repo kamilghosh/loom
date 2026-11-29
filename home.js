@@ -483,6 +483,9 @@ export function refresh() {
   renderGrid(); renderThreads(); renderRepsCard(); renderSource();
 }
 
+export function refreshPanels() { if (ctx) { renderGap(); renderHard(); } }
+export async function reloadWall() { if (!ctx) return; if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage(); paintWall(); syncSettingsUI(); renderGrid(); }
+
 export function onResize() { if (ctx) { paintWall(); renderGrid(); } }
 export function onTheme() { if (ctx) { paintWall(); renderGrid(); renderThreads(); } }
 
