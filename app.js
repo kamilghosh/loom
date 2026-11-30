@@ -2,8 +2,8 @@ import { db, initStorage, watch } from './db.js';
 import { normalize, renderNote } from './ink.js';
 import { addSource, clearSource } from './home.js';
 import { InkSurface } from './surface.js';
-import { fileNote, reweave, claudeSampler } from './ai.js';
-import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall, nameSourceFromNote, getGoals, addGoals } from './home.js';
+import { fileNote, reweave, claudeSampler, askAbout } from './ai.js';
+import { initHome, replyTo, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall, nameSourceFromNote, getGoals, addGoals } from './home.js';
 
 const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -48,6 +48,20 @@ function toast(msg, ms = 2600) {
   if (o.grid) for (let i = 0; i < 15; i++) { const c = document.createElement('i'); mini.append(c); setTimeout(() => { if (i < o.grid) c.className = i % 4 === 0 ? 'b' : 'g'; }, 160 + i * 45); }
   t.classList.remove('on'); void t.offsetWidth; t.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), ms);
+}
+
+// An iOS-style notification when Loom has a question. Tap it to reply; swipe or wait and it tucks away.
+let bannerTimer;
+function banner(n, from) {
+  const b = $('banner'); if (!b || !n.ask) return;
+  $('bnBody').textContent = n.ask;
+  $('bnFrom').textContent = from || n.source || n.cluster || 'your note';
+  b.onclick = () => { b.classList.remove('on'); showHome(); replyTo(n.id); };
+  b.classList.remove('on'); void b.offsetWidth; b.classList.add('on');
+  clearTimeout(bannerTimer); bannerTimer = setTimeout(() => b.classList.remove('on'), 7000);
+  let y0 = null;
+  b.onpointerdown = e => { y0 = e.clientY; };
+  b.onpointerup = e => { if (y0 !== null && y0 - e.clientY > 20) { b.classList.remove('on'); b.onclick = null; setTimeout(() => { b.onclick = () => { b.classList.remove('on'); showHome(); replyTo(n.id); }; }, 400); } y0 = null; };
 }
 
 function updateCount() {
@@ -258,11 +272,14 @@ async function keepPage() {
 // ---- what this page is about: a source from your library, or a question you're exploring ----
 function writeSrcLabel() {
   const lbl = $('writeSrcText');
-  if (pendingDive) lbl.textContent = `Exploring · ${pendingDive.text}`;
-  else if (settings.source) lbl.textContent = settings.source;
-  else lbl.textContent = 'Add what you’re reading';
-  $('writeSrc').classList.toggle('set', !!(pendingDive || settings.source));
+  lbl.textContent = settings.source || 'Add what you’re reading';
+  $('writeSrc').classList.toggle('set', !!settings.source);
+  // replying to one of Loom's questions: keep it in view while you write
+  $('replyPin').hidden = !pendingDive;
+  if (pendingDive) $('rpText').textContent = pendingDive.text;
+  $('write').classList.toggle('replying', !!pendingDive);
 }
+$('rpX').onclick = () => { pendingDive = null; writeSrcLabel(); };
 $('writeSrc').onclick = () => {
   const pop = $('srcPop'); pop.hidden = !pop.hidden;
   if (!pop.hidden) { $('srcPopInput').value = ''; setTimeout(() => $('srcPopInput').focus(), 30); }
@@ -282,12 +299,13 @@ function noteContext() {
 }
 let pendingDive = null; // { noteId, idx, text } while answering a deep dive
 function setDive(d) { pendingDive = d; }
-async function finishDive() {
+async function finishDive(replyId) {
   if (!pendingDive) return;
-  const n = notes.find(m => m.id === pendingDive.noteId), q = n?.questions?.[pendingDive.idx];
-  if (q) { q.done = true; q.doneAt = Date.now(); await db.putNote(n).catch(() => {}); }
-  if (pendingDive.idx === -1) { const g = await db.get('gap').catch(() => null); if (g) await db.set('gap', { ...g, done: true }).catch(() => {}); }
-  pendingDive = null;
+  const d = pendingDive; pendingDive = null;
+  const n = notes.find(m => m.id === d.noteId), q = n?.questions?.[d.idx];
+  if (q) { q.done = true; q.doneAt = Date.now(); q.replyId = replyId; await db.putNote(n).catch(() => {}); }
+  if (n && d.idx === -3) { n.askReply = replyId; n.askAt = Date.now(); await db.putNote(n).catch(() => {}); }
+  if (d.idx === -1) { const g = await db.get('gap').catch(() => null); if (g) await db.set('gap', { ...g, done: true, replyId }).catch(() => {}); }
 }
 
 async function addInkNote(strokes, typed = []) {
@@ -299,8 +317,8 @@ async function addInkNote(strokes, typed = []) {
   };
   await db.putNote(note); // throws on failure; the caller keeps the ink
   notes.push(note);
-  await finishDive();
-  updateCount(); web.dirty = true; toast('kept'); refreshHome();
+  await finishDive(note.id);
+  updateCount(); web.dirty = true; toast(ctx0.dive ? 'sent to Loom' : 'kept'); refreshHome();
   processQueue();
 }
 
@@ -312,12 +330,13 @@ async function addTextNote(text) {
     status: 'pending', text, summary: '', cluster: '', links: [], ...noteContext(),
   };
   await db.putNote(note); // throws on failure; the caller keeps the text
+  const replying = !!pendingDive;
   notes.push(note);
-  await finishDive();
+  await finishDive(note.id);
   refreshHome();
   updateCount();
   web.dirty = true;
-  toast('kept');
+  toast(replying ? 'sent to Loom' : 'kept');
   processQueue();
 }
 
@@ -343,6 +362,25 @@ function saveError(e) {
 // ============================================================
 
 let processing = false;
+// Notes sorted before Loom asked questions get one, a few at a time, newest first.
+let backfilling = false;
+async function backfillAsks() {
+  if (backfilling || processing || !(settings.apiKey || await claudeSampler())) return;
+  const todo = notes.filter(n => n.status === 'done' && n.ask === undefined && (n.text || '').trim()).sort((a, b) => b.created - a.created).slice(0, 3);
+  if (!todo.length) return;
+  backfilling = true;
+  try {
+    for (const n of todo) {
+      const related = (n.links || []).map(l => notes.find(m => m.id === l.id)).filter(Boolean).slice(0, 3);
+      const ask = await askAbout(settings.apiKey, n, related);
+      n.ask = ask; n.askedAt = ask ? Date.now() : null;
+      await db.putNote(n);
+      refreshHome();
+    }
+  } catch (e) { console.warn('backfill', e); }
+  backfilling = false;
+}
+
 async function processQueue() {
   if (processing) return;
   if (engine === 'key' && !settings.apiKey) {
@@ -365,7 +403,7 @@ async function processQueue() {
         if (!note.typeSet) { note.due = null; applyType(note, out.type); }
         if (out.sourceTitle && note.sourceId) nameSourceFromNote(note.sourceId, out.sourceTitle).catch(() => {});
         note.goalIds = [...new Set([...(note.goalIds || []), ...out.goalIds])];
-        note.ask = out.ask; note.highlights = out.highlights;
+        note.ask = out.ask; note.askedAt = out.ask ? Date.now() : null; note.highlights = out.highlights;
         // Focus goals are paused: marked goals are no longer pinned from notes.
         placeNear(note);
         await db.putNote(note);
@@ -376,7 +414,8 @@ async function processQueue() {
         if (out.questions?.length) said.push(`${out.questions.length} question${out.questions.length > 1 ? 's' : ''} added`);
         if (out.todos?.length) said.push(`${out.todos.length} to do`);
         if (out.ask) said.push('Loom has a question for you');
-        toast({ title: `Sorted into ${out.cluster}`, sub: said.join(' · ') || (note.type === 'remember' ? 'first review tomorrow' : 'filed'), grid: Math.min(15, 6 + out.links.length * 3 + (out.questions?.length || 0) * 2 + (out.ask ? 2 : 0)) }, 3600);
+        if (!out.ask) toast({ title: `Sorted into ${out.cluster}`, sub: said.join(' · ') || (note.type === 'remember' ? 'first review tomorrow' : 'filed'), grid: Math.min(15, 6 + out.links.length * 3 + (out.questions?.length || 0) * 2 + (out.ask ? 2 : 0)) }, 3600);
+        if (out.ask) banner(note, `Sorted into ${out.cluster}${out.links.length ? ` · ${out.links.length} connection${out.links.length > 1 ? 's' : ''}` : ''}`);
       } catch (err) {
         console.error(err);
         const code = err.code;
@@ -389,7 +428,7 @@ async function processQueue() {
         break;
       }
     }
-  } finally { processing = false; }
+  } finally { processing = false; setTimeout(backfillAsks, 800); }
 }
 addEventListener('online', () => { if (engine === 'key') processQueue(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && engine === 'key') processQueue(); });
@@ -758,7 +797,7 @@ function showWrite() {
   requestAnimationFrame(() => page.resize());
   writeSrcLabel(); setTool(curTool); updateWriteBar();
   // No Pencil on this device yet (a laptop): start with a text box ready to type into.
-  if (!page.penSeen && matchMedia('(hover: hover) and (pointer: fine)').matches && !texts.length && !page.hasInk) { setTool('text'); addTextBox(64, 110); }
+  if (!page.penSeen && matchMedia('(hover: hover) and (pointer: fine)').matches && !texts.length && !page.hasInk) { setTool('text'); addTextBox(64, pendingDive ? 70 + $('replyPin').offsetHeight + 40 : 110); }
 }
 $('toWeb').onclick = showHome;
 $('toWrite').onclick = showHome;
@@ -995,5 +1034,6 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     },
   });
   if (engine === 'key') processQueue();
+  setTimeout(backfillAsks, 2500);
   if (!window.claude && 'serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

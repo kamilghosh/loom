@@ -125,7 +125,8 @@ export async function fileNote(apiKey, note, others, goals = []) {
     : 'This is the first thought in the notebook. There is nothing to link to yet.') + goalText;
   const typed = note.kind === 'text';
   const src = note.source ? ` It was written while consuming: ${note.source}.` : '';
-  const ask = `New thought, written ${new Date(note.created).toDateString()}.${src} File it.`;
+  const reply = note.dive ? ` This is their answer to a question Loom asked them: "${note.dive}". Your ask (step 12) continues that conversation: one follow-up that pushes their answer further, never one they already answered.` : '';
+  const ask = `New thought, written ${new Date(note.created).toDateString()}.${src}${reply} File it.`;
   const canvas = typed ? null : renderNote(note, { maxW: 1400, maxH: 1400, color: '#111', bg: '#ffffff' });
 
   let out;
@@ -310,4 +311,19 @@ Find ONE gap in their thinking: something they keep circling but never face, a c
   }, { effort: 'medium' });
   const ok = new Set(done.map(n => n.id));
   return { question: String(out?.question || ''), about: String(out?.about || ''), ids: (out?.ids || []).map(String).filter(i => ok.has(i)) };
+}
+
+// For notes filed before Loom started asking: one question, the same kind fileNote's step 12 writes.
+export async function askAbout(apiKey, note, related = []) {
+  const prompt = `${COACH}
+
+Write ONE question you, Loom, want to ask them about this note: point at a gap, an unexamined assumption, a tension with an earlier thought, or a connection worth testing. Anchor it in their own words, under 30 words. Never answer it, never advise. If nothing is worth asking, return an empty string.
+
+The thought:
+${noteBrief(note)}
+${related.length ? `\nOther thoughts of theirs:\n${related.map(r => '- ' + (r.text || '').slice(0, 200)).join('\n')}` : ''}`;
+  const out = await askJSON(apiKey, prompt, '{"ask": string}', {
+    type: 'object', additionalProperties: false, required: ['ask'], properties: { ask: { type: 'string' } },
+  });
+  return String(out?.ask || '').trim().slice(0, 240);
 }

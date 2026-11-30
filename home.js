@@ -983,7 +983,7 @@ function keyLines(notes, max = 2) {
 function workItems(notes) {
   const items = [];
   for (const n of notes) {
-    if (n.ask) items.push({ kind: 'Loom asks', text: n.ask, rank: 0, act: () => explore({ text: n.ask, noteId: n.id, idx: -2 }) });
+    if (n.ask && !n.askReply && !n.askSkipped) items.push({ kind: 'Loom asks', text: n.ask, rank: 0, act: () => explore({ text: n.ask, noteId: n.id, idx: -2 }) });
     (n.questions || []).forEach((q, idx) => { if (!q.done) items.push({ kind: 'Your question', text: q.text, rank: 1, act: () => explore({ text: q.text, noteId: n.id, idx }) }); });
     if (isRemember(n) && n.due && n.due <= Date.now()) items.push({ kind: `Review · ${RUNGS[(n.rung || 1) - 1]}`, text: 'Recall it from memory, then push it further', rank: 2, act: startReps });
     (n.todos || []).forEach(t => { if (!t.done) items.push({ kind: 'To do', text: t.text, rank: 3, act: () => openAgenda('todo') }); });
@@ -1032,15 +1032,16 @@ function threadCard(t) {
     for (const l of lines) { const p = el('p', 'thc-line'); if (l.hl) p.append(el('mark', null, l.text)); else p.textContent = l.text; q.append(p); }
     c.append(q);
   } else if (t.notes.some(n => n.status === 'pending')) c.append(el('p', 'thc-line muted', 'Loom is reading this…'));
-  if (t.work.length) {
+  const work = t.work.filter(w => w.rank > 0); // Loom's own questions show as the conversation below
+  if (work.length) {
     const w = el('div', 'thc-work');
     w.append(el('p', 'thc-wl', 'Work at'));
-    for (const it of t.work.slice(0, 2)) {
+    for (const it of work.slice(0, 3)) {
       const b = el('button', 'thc-item' + (it.rank === 0 ? ' loom' : ''));
       b.append(el('span', 'thc-ik', it.kind), el('span', 'thc-it', it.text));
       b.onclick = it.act; w.append(b);
     }
-    if (t.work.length > 2) { const m = el('button', 'thc-more', `${t.work.length - 2} more`); m.onclick = () => openAgenda(t.work[2].rank >= 3 ? 'todo' : 'dive'); w.append(m); }
+    if (work.length > 3) { const m = el('button', 'thc-more', `${work.length - 3} more`); m.onclick = () => openAgenda(work[3].rank >= 3 ? 'todo' : 'dive'); w.append(m); }
     c.append(w);
   }
   const foot = el('button', 'thc-foot');
@@ -1222,7 +1223,7 @@ function renderAnki() {
   if (!list.length) rows.append(el('p', 'ak-empty', 'Write your first thought and Loom will start sorting it into threads here.'));
   for (const t of list) {
     const rev = t.notes.filter(n => isRemember(n) && n.due && n.due <= Date.now()).length;
-    const ask = t.notes.reduce((x, n) => x + (n.ask ? 1 : 0) + (n.questions || []).filter(q => !q.done).length, 0);
+    const ask = t.notes.reduce((x, n) => x + (n.ask && !n.askReply && !n.askSkipped ? 1 : 0) + (n.questions || []).filter(q => !q.done).length, 0);
     const todo = t.notes.reduce((x, n) => x + (n.todos || []).filter(q => !q.done).length + (n.type === 'todo' && !n.done && !(n.todos || []).length ? 1 : 0), 0);
     const r = el('button', 'ak-row');
     const nm = el('span', 'ak-nm'); nm.append(el('span', 'ak-title', t.title), el('span', 'ak-sub', `${t.kind || 'Area'} · ${t.notes.length} note${t.notes.length > 1 ? 's' : ''}`));
@@ -1240,6 +1241,15 @@ function openThread(key) {
   const t = threads().find(x => x.key === key); if (!t) return;
   const body = $('threadBody'); body.innerHTML = '';
   body.append(threadCard(t));
+  const conv = exchanges(new Set(t.notes.map(n => n.id)));
+  if (conv.length) {
+    const wrap = el('div', 'thr-convo'); wrap.append(el('p', 'thc-wl', 'Loom asks'));
+    const box = el('div', 'ms-list'); renderConvo(box, conv, { interactive: false });
+    for (const b of box.querySelectorAll('.bub-in.open')) {
+      b.tabIndex = 0; b.onclick = () => { const x = conv.find(y => y.text === b.textContent); if (!x) return; $('threadSheet').classList.add('hidden'); freeWrite = false; replyTarget = { noteId: x.noteId, idx: x.idx, text: x.text }; renderMsgs().then(() => { $('msgs').scrollIntoView({ behavior: 'smooth', block: 'start' }); $('msInput').focus({ preventScroll: true }); }); };
+    }
+    wrap.append(box); body.append(wrap);
+  }
   const list = el('div', 'thr-notes');
   list.append(el('p', 'thc-wl', 'Notes'));
   for (const n of t.notes) {
@@ -1251,6 +1261,125 @@ function openThread(key) {
   }
   body.append(list);
   $('threadSheet').classList.remove('hidden');
+}
+
+
+// ---------- Loom asks: an iMessage-style conversation. Loom's questions on the left, your replies on the right ----------
+let gapDoc = null;      // the "gap in your thinking" question, if any
+let replyTarget = null; // { noteId, idx, text, auto? } the bubble you're replying to
+let freeWrite = false;   // you closed the quote: the bar writes a new thought instead
+
+const msgStamp = t => {
+  const d = startOfDay(t), today = startOfDay(Date.now());
+  const time = new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (d === today) return `Today ${time}`;
+  if (d === today - DAY) return `Yesterday ${time}`;
+  if (today - d < 6 * DAY) return `${new Date(t).toLocaleDateString(undefined, { weekday: 'long' })} ${time}`;
+  return `${new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} at ${time}`;
+};
+const replyText = r => (r.text || '').replace(/\s+/g, ' ').trim() || (r.status === 'pending' ? 'Handwritten reply' : 'A handwritten reply');
+
+// Every question Loom has asked, oldest first, with your reply if you gave one.
+function exchanges(only) {
+  const all = ctx.notes(), byId = new Map(all.map(n => [n.id, n]));
+  const out = [];
+  for (const n of all) {
+    if (n.status !== 'done' || !n.ask || (only && !only.has(n.id))) continue;
+    out.push({ noteId: n.id, idx: -3, n, text: n.ask, at: n.askedAt || n.created + 60e3, reply: byId.get(n.askReply), skipped: !!n.askSkipped, about: n.source || n.cluster || '' });
+  }
+  if (!only && gapDoc?.question) out.push({ noteId: gapDoc.ids?.[0] || null, idx: -1, gap: true, text: gapDoc.question, at: gapDoc.at || 0, reply: byId.get(gapDoc.replyId), skipped: !!gapDoc.done && !gapDoc.replyId, about: 'across your notes' });
+  return out.sort((a, b) => a.at - b.at);
+}
+const isOpen = x => !x.reply && !x.skipped;
+export function openAskCount(notes) { return notes.reduce((s, n) => s + (n.status === 'done' && n.ask && !n.askReply && !n.askSkipped ? 1 : 0), 0); }
+
+function renderConvo(box, list, { typing = false, interactive = true } = {}) {
+  box.innerHTML = '';
+  let last = 0;
+  const target = replyTarget && !replyTarget.auto && list.find(x => x.noteId === replyTarget.noteId && x.idx === replyTarget.idx);
+  list.forEach((x, i) => {
+    if (x.at - last > 45 * 60e3) box.append(el('p', 'ms-ts', msgStamp(x.at)));
+    last = x.reply ? x.reply.created : x.at;
+    const ctxLine = el('button', 'ms-ctx', x.gap ? 'Looking across your notes' : `On your note${x.about ? ' · ' + x.about : ''}`);
+    if (x.n) ctxLine.onclick = () => ctx.openSheet(x.n); else ctxLine.disabled = true;
+    box.append(ctxLine);
+    const b = el('button', 'bub-in' + (isOpen(x) ? ' open' : '') + (target === x ? ' sel' : ''), x.text);
+    if (interactive && isOpen(x)) b.onclick = () => { freeWrite = false; replyTarget = { noteId: x.noteId, idx: x.idx, text: x.text }; renderMsgs(); $('msInput')?.focus({ preventScroll: true }); };
+    else b.tabIndex = -1;
+    box.append(b);
+    if (x.reply) {
+      const r = el('button', 'bub-out', replyText(x.reply).slice(0, 260));
+      r.onclick = () => ctx.openSheet(x.reply);
+      box.append(r);
+      const nextIsMine = list.slice(i + 1).some(y => y.reply);
+      if (!nextIsMine) box.append(el('p', 'ms-read', x.reply.status === 'pending' ? 'Delivered' : 'Read'));
+    } else if (x.skipped) box.append(el('p', 'ms-read left', 'Not now'));
+  });
+  if (typing) { const t = el('div', 'bub-in typing'); t.append(el('i'), el('i'), el('i')); box.append(t); }
+}
+
+async function renderMsgs() {
+  const box = $('msList'); if (!box) return;
+  gapDoc = await ctx.db.get('gap').catch(() => null);
+  const all = exchanges();
+  const pending = ctx.notes().some(n => n.status === 'pending');
+  const open = all.filter(isOpen);
+  // the conversation on the front page: anything still open, plus what you answered in the last few days
+  let shown = all.filter(x => isOpen(x) || (x.reply && Date.now() - x.reply.created < 4 * DAY)).slice(-6);
+  if (replyTarget && !open.some(x => x.noteId === replyTarget.noteId && x.idx === replyTarget.idx)) replyTarget = null;
+  if (freeWrite) replyTarget = null;
+  else if ((!replyTarget || replyTarget.auto) && open.length) { const x = open[open.length - 1]; replyTarget = { noteId: x.noteId, idx: x.idx, text: x.text, auto: true }; }
+  renderConvo(box, shown, { typing: pending });
+  if (!shown.length && !pending) {
+    box.append(el('p', 'ms-ts', 'Loom'));
+    box.append(el('div', 'bub-in', all.length ? 'You’re all caught up. Write something new and I’ll ask you about it.' : 'Write a thought, by hand or typed. I’ll read it, sort it, and come back with a question.'));
+  }
+  $('msSub').textContent = pending ? 'Reading your note…' : open.length ? `${open.length} question${open.length > 1 ? 's' : ''} for you` : 'All caught up';
+  $('msAv').classList.toggle('dot', open.length > 0);
+  // the reply bar
+  const q = $('msQuote');
+  q.hidden = !replyTarget;
+  if (replyTarget) $('msQuoteText').textContent = replyTarget.text;
+  $('msInput').placeholder = replyTarget ? 'Reply to Loom' : 'Write a thought';
+  sizeInput();
+  requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+}
+
+function sizeInput() { const t = $('msInput'); t.style.height = 'auto'; t.style.height = Math.min(140, t.scrollHeight) + 'px'; $('msSend').classList.toggle('on', !!t.value.trim()); }
+
+async function sendReply() {
+  const t = $('msInput'), text = t.value.trim(); if (!text) return;
+  t.value = ''; sizeInput();
+  if (replyTarget) ctx.setDive({ noteId: replyTarget.noteId, idx: replyTarget.idx, text: replyTarget.text }); else ctx.setDive(null);
+  replyTarget = null; freeWrite = false;
+  try { await ctx.addTextNote(text); }
+  catch (e) { t.value = text; sizeInput(); ctx.toast(`couldn't send · ${ctx.saveError(e)}`, 5000); }
+  renderMsgs();
+}
+
+async function skipTarget() {
+  const r = replyTarget; if (!r) return;
+  replyTarget = null;
+  if (r.idx === -1) { const g = await ctx.db.get('gap').catch(() => null); if (g) await ctx.db.set('gap', { ...g, done: true }); }
+  else { const n = ctx.notes().find(m => m.id === r.noteId); if (n) { n.askSkipped = Date.now(); await ctx.db.putNote(n).catch(() => {}); } }
+  refresh();
+}
+
+// From a notification: jump to that question, ready to reply.
+export function replyTo(noteId) {
+  const n = ctx?.notes().find(m => m.id === noteId); if (!n?.ask) return;
+  freeWrite = false; replyTarget = { noteId, idx: -3, text: n.ask };
+  renderMsgs().then(() => { $('msgs').scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => $('msInput').focus({ preventScroll: true }), 350); });
+}
+
+function initMsgs() {
+  const t = $('msInput');
+  t.addEventListener('input', sizeInput);
+  t.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendReply(); } });
+  $('msSend').onclick = sendReply;
+  $('msPen').onclick = () => { if (replyTarget) ctx.setDive({ noteId: replyTarget.noteId, idx: replyTarget.idx, text: replyTarget.text }); else ctx.setDive(null); ctx.showWrite(); };
+  $('msSkip').onclick = skipTarget;
+  $('msQuoteX').onclick = () => { freeWrite = true; renderMsgs(); };
 }
 
 // ---------- weather (the standalone version only: inside Claude the page can't reach outside data) ----------
@@ -1280,10 +1409,10 @@ export function refresh() {
   const d = new Date();
   $('hDay').textContent = d.toLocaleDateString(undefined, { weekday: 'long' });
   $('hDate').textContent = d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
-  renderAnki();
+  renderAnki(); renderMsgs();
 }
 
-export function refreshPanels() { if (ctx) { Promise.all([loadLibrary(), loadGoals()]).then(() => renderAnki()); renderHard(); } }
+export function refreshPanels() { if (ctx) { Promise.all([loadLibrary(), loadGoals()]).then(() => { renderAnki(); renderMsgs(); }); renderHard(); } }
 export async function reloadWall() { if (!ctx) return; if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage(); paintWall(); syncSettingsUI(); renderAnki(); }
 
 export function onResize() { if (ctx) { paintWall(); } }
@@ -1291,7 +1420,8 @@ export function onTheme() { if (ctx) { miniCache.clear(); paintWall(); renderAnk
 
 export async function initHome(c) {
   ctx = c;
-  $('openCanvas').onclick = () => ctx.showWrite();
+  $('openCanvas').onclick = () => { ctx.setDive(null); ctx.showWrite(); };
+  initMsgs();
   $('akReview').onclick = startReps;
   $('mPrev').onclick = () => { mM--; if (mM < 0) { mM = 11; mY--; } renderAnki(); };
   $('mNext').onclick = () => { mM++; if (mM > 11) { mM = 0; mY++; } renderAnki(); };

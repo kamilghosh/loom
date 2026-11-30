@@ -33,6 +33,29 @@
         </button>
       </header>
 
+      <div class="home-cols">
+      <!-- Loom asks: an iMessage-style conversation -->
+      <section class="g msgs" id="msgs">
+        <header class="ms-head">
+          <span id="msAv" class="ms-av" aria-hidden="true">L</span>
+          <div class="ms-who"><b>Loom</b><span id="msSub" class="ms-sub"></span></div>
+        </header>
+        <div id="msList" class="ms-list" aria-live="polite"></div>
+        <div class="ms-bar">
+          <div id="msQuote" class="ms-quote" hidden>
+            <span class="ms-qbar"></span>
+            <span class="ms-qt"><b>Replying to Loom</b><span id="msQuoteText"></span></span>
+            <button id="msSkip" class="ms-skip">Not now</button>
+            <button id="msQuoteX" class="ms-x" aria-label="Write a new thought instead"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+          </div>
+          <div class="ms-input">
+            <button id="msPen" class="ms-pen" aria-label="Answer by hand"><svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg></button>
+            <textarea id="msInput" rows="1" placeholder="Reply to Loom" enterkeyhint="send"></textarea>
+            <button id="msSend" class="ms-send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+          </div>
+        </div>
+      </section>
+
       <!-- The Anki block: the month, your threads, what's due. Refreshes as Loom sorts your notes. -->
       <section class="g anki" id="anki">
         <div class="ak-head">
@@ -50,6 +73,7 @@
         </div>
         <button id="akReview" class="btn-ink ak-review">Review</button>
       </section>
+      </div>
       <div class="tb-space"></div>
     </div>
   </div>
@@ -86,6 +110,11 @@
       <input id="srcPopInput" placeholder="Paste a link, or name a book, video or project" autocomplete="off">
       <div class="src-pop-row"><button id="srcPopClear" class="link-btn">Writing freely</button><button id="srcPopSet" class="btn-ink">Set</button></div>
     </div>
+  </div>
+
+  <div id="replyPin" class="reply-pin" hidden>
+    <p class="rp-k">Replying to Loom</p>
+    <div class="rp-row"><p id="rpText" class="bub-in"></p><button id="rpX" class="ms-x" aria-label="Stop replying"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
   </div>
 
   <!-- Fold toolbar: tap a tool to unfold its options, tap again to fold -->
@@ -209,6 +238,10 @@
   </div>
 </div>
 
+<div id="banner" class="banner" role="alert">
+  <span class="bn-icon" aria-hidden="true">L</span>
+  <div class="bn-text"><p class="bn-h"><b>Loom</b><span>now</span></p><p class="bn-from" id="bnFrom"></p><p class="bn-body" id="bnBody"></p></div>
+</div>
 <div id="toast" class="toast" role="status"><div class="t-mini" id="tMini"></div><div class="t-text"><b id="tTitle"></b><span id="tSub"></span></div></div>
 
 <script type="module" src="app.js"></script>
