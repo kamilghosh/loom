@@ -459,7 +459,7 @@ async function renderHard() {
     const row = el('div', 'hard-row');
     const ck = el('button', 'ck' + (h.done ? ' on' : '')); ck.setAttribute('aria-label', h.done ? 'Mark not done' : 'Mark done');
     ck.innerHTML = h.done ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>' : '';
-    ck.onclick = async () => { await ctx.db.set('hard', { ...h, done: !h.done }); renderHard(); };
+    ck.onclick = async () => { await ctx.db.set('hard', { ...h, done: !h.done }); renderHard(); renderGlance(); };
     const t = el('span', 'hard-text' + (h.done ? ' done' : ''), h.text);
     t.onclick = async () => { await ctx.db.set('hard', { day: '' }); renderHard(); };
     t.title = 'Tap to change';
@@ -467,7 +467,7 @@ async function renderHard() {
   } else {
     const inp = el('input', 'hard-in'); inp.placeholder = 'Set one hard thing for today'; inp.id = 'hardInput';
     inp.onkeydown = async e => {
-      if (e.key === 'Enter' && inp.value.trim()) { await ctx.db.set('hard', { day: todayKey(), text: inp.value.trim(), done: false }); renderHard(); }
+      if (e.key === 'Enter' && inp.value.trim()) { await ctx.db.set('hard', { day: todayKey(), text: inp.value.trim(), done: false }); renderHard(); renderGlance(); }
     };
     box.append(inp);
   }
@@ -922,10 +922,11 @@ function spinRing() {
 }
 
 // ---------- blocks: drag the page into your own order ----------
-const BLOCKS = ['write', 'loom', 'year', 'library', 'agenda'];
+const BLOCKS = ['write', 'glance', 'writing', 'year', 'library'];
 function applyOrder() {
   const host = $('blocks'), saved = ctx.settings().blockOrder;
-  const order = Array.isArray(saved) ? saved.filter(k => BLOCKS.includes(k)).concat(BLOCKS.filter(k => !saved.includes(k))) : BLOCKS;
+  const fresh = !Array.isArray(saved) || !saved.includes('writing'); // older saved orders predate this layout
+  const order = fresh ? BLOCKS : saved.filter(k => BLOCKS.includes(k)).concat(BLOCKS.filter(k => !saved.includes(k)));
   for (const k of order) { const b = host.querySelector(`.blk[data-k="${k}"]`); if (b) host.append(b); }
 }
 function bindDrag() {
@@ -960,6 +961,77 @@ function bindDrag() {
       g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
     });
   }
+}
+
+// ---------- your writing: your latest notes in your own hand, with what Loom asks ----------
+let writingShown = 6;
+function writingCard(n) {
+  const c = el('article', 'w-card' + (n.status === 'pending' ? ' pending' : ''));
+  const top = el('div', 'wn-top');
+  top.append(el('span', 'w-when', new Date(n.created).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })));
+  if (n.source) top.append(el('span', 'w-src', n.source));
+  c.append(top);
+  const body = el('button', 'w-body'); body.setAttribute('aria-label', 'Open this note');
+  if (n.kind !== 'text' && n.strokes?.length) {
+    const cv = renderNote(n, { maxW: 820, maxH: 5000, color: '#22201c' }); cv.className = 'w-ink'; body.append(cv);
+  } else {
+    body.append(el('p', 'w-text', (n.text || '').trim()));
+  }
+  body.onclick = () => ctx.openSheet(n);
+  c.append(body);
+  const hl = (n.highlights || []).filter(Boolean);
+  if (hl.length) { const p = el('p', 'w-hl'); for (const h of hl.slice(0, 2)) p.append(el('mark', null, h), document.createTextNode(' ')); c.append(p); }
+  if (n.status === 'pending') c.append(el('p', 'w-status', 'Loom is reading this…'));
+  else {
+    const q = n.ask ? { text: n.ask, idx: -2, mine: false } : (() => { const i = (n.questions || []).findIndex(x => !x.done); return i >= 0 ? { text: n.questions[i].text, idx: i, mine: true } : null; })();
+    if (q) {
+      const b = el('button', 'w-ask' + (q.mine ? ' mine' : ''));
+      b.append(el('span', 'w-ask-l', q.mine ? 'You asked' : 'Loom asks'), el('span', 'w-ask-q', q.text));
+      b.onclick = () => explore({ text: q.text, noteId: n.id, idx: q.idx });
+      c.append(b);
+    }
+    const parts = [];
+    if ((n.links || []).length) parts.push(`${n.links.length} connection${n.links.length > 1 ? 's' : ''}`);
+    if (n.cluster) parts.push(n.cluster);
+    if (n.type === 'remember') parts.push(n.due && n.due <= Date.now() ? 'review due' : 'in your reviews');
+    if (parts.length) c.append(el('p', 'w-meta', parts.join(' · ')));
+  }
+  return c;
+}
+
+function renderWriting() {
+  const box = $('writingGrid'); if (!box) return;
+  box.innerHTML = '';
+  const all = ctx.notes().slice().sort((a, b) => b.created - a.created);
+  const asks = all.filter(n => n.ask).length;
+  $('writingSub').textContent = all.length ? `${all.length} note${all.length > 1 ? 's' : ''}${asks ? ` · Loom has ${asks} question${asks > 1 ? 's' : ''}` : ''}` : '';
+  if (!all.length) { box.append(el('p', 'w-empty', 'Your notes will live here, in your own hand.')); $('writingMore').hidden = true; return; }
+  for (const n of all.slice(0, writingShown)) box.append(writingCard(n));
+  $('writingMore').hidden = all.length <= writingShown;
+  $('writingMore').textContent = `Show more (${all.length - writingShown})`;
+}
+
+// ---------- at a glance ----------
+async function renderGlance() {
+  if (!$('gReview')) return;
+  const g = await ctx.db.get('gap').catch(() => null);
+  $('gReview').textContent = due().length;
+  $('gDive').textContent = diveItems().length + (g?.question && !g.done ? 1 : 0);
+  $('gTodo').textContent = todoItems().filter(t => !t.done).length;
+  const h = await ctx.db.get('hard').catch(() => null);
+  const set = h && h.day === todayKey() && h.text;
+  $('gHard').textContent = set ? h.text : 'Set one';
+  document.querySelector('.tile.hard').classList.toggle('done', !!(set && h.done));
+  for (const t of document.querySelectorAll('.glance .tile[data-open]')) {
+    const n = t.querySelector('.tile-n'); if (n) t.classList.toggle('zero', n.textContent === '0');
+  }
+}
+
+function openAgenda(tab) {
+  if (tab !== 'hard') agTab = tab;
+  renderAgenda(); renderHard();
+  $('agendaSheet').classList.remove('hidden');
+  if (tab === 'hard') setTimeout(() => $('hardInput')?.focus(), 250);
 }
 
 // ---------- agenda: your thinking, sorted ----------
@@ -1045,6 +1117,7 @@ async function renderAgenda() {
 }
 
 function explore(d) {
+  $('agendaSheet')?.classList.add('hidden');
   if (d.idx === -2) d = { ...d, idx: -3 }; // Loom's own question: answering it links back, nothing to tick
   ctx.setDive(d.noteId ? d : { ...d, noteId: null });
   renderWriteLabel(); focusWriteCard();
@@ -1069,8 +1142,8 @@ export function refresh() {
   const open = diveItems().length, todo = todoItems().filter(t => !t.done).length;
   const bits = [written ? `${written} thought${written > 1 ? 's' : ''} today` : 'Nothing written yet today'];
   if (dueN) bits.push(`${dueN} to review`); if (open) bits.push(`${open} open question${open > 1 ? 's' : ''}`); if (todo) bits.push(`${todo} to do`);
-  $('hSummary').textContent = bits.join('  ·  ');
-  renderFocus(); renderGrid(); renderLibrary(); renderAgenda(); renderLoom(); renderWriteLabel(); drawRing(); if (card) updateCardHint();
+  if ($('hSummary')) $('hSummary').textContent = bits.join('  ·  ');
+  renderFocus(); renderGrid(); renderLibrary(); renderAgenda(); renderWriting(); renderGlance(); renderWriteLabel(); drawRing(); if (card) updateCardHint();
 }
 
 export function refreshPanels() { if (ctx) { Promise.all([loadLibrary(), loadGoals()]).then(() => { renderFocus(); renderLibrary(); renderAgenda(); renderWriteLabel(); }); renderHard(); } }
@@ -1102,7 +1175,10 @@ export async function initHome(c) {
   paintWall(); syncSettingsUI();
   await Promise.all([loadLibrary(), loadGoals()]);
   applyOrder(); bindDrag();
-  $('loomMore').onclick = () => { threadShown += 5; renderLoom(); };
+  $('writingMore').onclick = () => { writingShown += 6; renderWriting(); };
+  for (const t of document.querySelectorAll('.glance .tile')) t.onclick = () => openAgenda(t.dataset.open);
+  $('agendaSheet').addEventListener('click', e => { if (e.target.id === 'agendaSheet') { $('agendaSheet').classList.add('hidden'); refresh(); } });
+  addEventListener('keydown', e => { if (e.key === 'Escape' && !$('agendaSheet').classList.contains('hidden')) { $('agendaSheet').classList.add('hidden'); refresh(); } });
   initWriteCard();
   spinRing();
   refresh(); renderHard();

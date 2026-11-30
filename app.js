@@ -740,6 +740,7 @@ function openSheet(n) {
 
 function closeSheets() {
   $('sheet').classList.add('hidden');
+  $('agendaSheet')?.classList.add('hidden');
   $('settings').classList.add('hidden');
   web.selected = null; web.kick();
 }
