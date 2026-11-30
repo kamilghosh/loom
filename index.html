@@ -23,20 +23,27 @@
   <canvas id="wall"></canvas>
   <div class="home-scroll">
     <div class="home-wrap">
-      <header class="h-top">
-        <p id="hDate" class="h-date"></p>
-        <h1 class="h-title">Today</h1>
-        <p id="hSummary" class="h-summary"></p>
+      <header class="mast">
+        <div class="mast-l">
+          <p id="hDate" class="mast-meta"></p>
+          <h1 class="mast-title">Loom</h1>
+        </div>
+        <canvas id="ring" class="mast-ring" role="img" aria-label="Your notes over the last four weeks"></canvas>
       </header>
+      <p id="hSummary" class="mast-sub"></p>
+      <div class="mast-rule"></div>
 
-      <!-- Write: Pencil straight onto the page, or type -->
-      <section class="write-card" id="writeCard">
+      <div id="blocks" class="blocks">
+      <!-- Write: Pencil straight onto ruled paper, or type -->
+      <section class="write-card blk" id="writeCard" data-k="write">
         <div class="wc-top">
           <span class="wc-label" id="wcLabel">Writing freely</span>
-          <button id="wcClear" class="wc-clear" aria-label="Stop writing about this" hidden>×</button>
+          <button id="wcClear" class="wc-clear" aria-label="Stop writing about this" hidden><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+          <span class="wc-spacer"></span>
+          <button class="grip" aria-label="Drag to rearrange"><svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg></button>
         </div>
         <div class="wc-body">
-          <canvas id="wcInk" style="height:200px"></canvas>
+          <canvas id="wcInk" style="height:280px"></canvas>
           <p id="wcHint" class="wc-hint">What clicked just now?<span class="wc-cursor"></span></p>
           <textarea id="qt" rows="4" placeholder="What clicked just now?" hidden></textarea>
         </div>
@@ -45,54 +52,66 @@
             <button data-m="pen" class="bar-btn" aria-label="Write with Pencil"><svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg></button>
             <button data-m="type" class="bar-btn" aria-label="Type"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg></button>
           </div>
-          <div class="pens" id="cardPens">
-            <button data-c="0" class="pen p0" aria-label="Ink"></button><button data-c="1" class="pen p1" aria-label="Blue"></button><button data-c="2" class="pen p2" aria-label="Red"></button><button data-c="3" class="pen p3" aria-label="Green"></button><button data-c="4" class="pen p4" aria-label="Orange"></button>
-            <button data-tool="eraser" class="bar-btn" aria-label="Eraser"><svg viewBox="0 0 24 24"><path d="M15 4l5 5-9 9H6l-3-3z"/><path d="M9 18h11"/></svg></button>
+          <div class="tray" id="cardPens" aria-label="Pens">
+            <button data-c="0" class="tool pen-ink" aria-label="Ink pen"></button>
+            <button data-c="1" class="tool pen-blue" aria-label="Blue pen"></button>
+            <button data-c="2" class="tool pen-red" aria-label="Red pen"></button>
+            <button data-c="5" class="tool marker-yellow" aria-label="Yellow highlighter"></button>
+            <button data-c="6" class="tool marker-green" aria-label="Green highlighter"></button>
+            <button data-tool="eraser" class="tool eraser" aria-label="Eraser"></button>
           </div>
           <button id="wcUndo" class="bar-btn" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
           <span class="wc-spacer"></span>
-          <button id="wcLink" class="wc-ghost" aria-label="Add a link">+ Link</button>
+          <button id="wcLink" class="bar-btn" aria-label="Add a link"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg></button>
           <button id="wcExpand" class="bar-btn" aria-label="Open the full page"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button>
-          <button id="wcKeep" class="btn-blue">Keep</button>
+          <button id="wcKeep" class="btn-ink">Keep</button>
         </div>
         <p id="qtErr" class="rep-err"></p>
       </section>
 
-      <!-- The year, front and center -->
-      <div class="g cal-card" id="calCard">
-        <div class="g-head">
-          <span class="g-h"><span id="yrLabel"></span> <span id="dayCount" class="s2"></span></span>
+      <!-- From Loom: your notes, and what Loom noticed -->
+      <section class="g blk loom-blk" data-k="loom">
+        <div class="blk-h"><h2>From Loom</h2><span id="loomSub" class="blk-sub"></span><button class="grip" aria-label="Drag to rearrange"><svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg></button></div>
+        <div id="loomThread" class="thread"></div>
+        <button id="loomMore" class="btn-quiet" hidden>Show earlier</button>
+      </section>
+
+      <!-- The year -->
+      <section class="g blk cal-card" id="calCard" data-k="year">
+        <div class="blk-h">
+          <h2><span id="yrLabel"></span></h2><span id="dayCount" class="blk-sub"></span>
           <div class="seg" id="hSeg"><span data-v="year" class="on">Year</span><span data-v="month">Month</span></div>
+          <button class="grip" aria-label="Drag to rearrange"><svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg></button>
         </div>
         <div id="hGrid"></div>
         <div class="cal-floor">
           <p id="hHover" class="s2 h-hover">Tap a day to see what you thought about</p>
           <div id="hLegend" class="h-legend s2"></div>
         </div>
-      </div>
+      </section>
 
-      <div class="h-cols">
-        <!-- Library -->
-        <section class="lib-wrap">
-          <div class="g-head lib-head"><span class="g-h">Library</span><span class="s2 lib-sub">What you're reading, watching and working on</span></div>
-          <form id="libForm" class="g lib-add">
-            <input id="libUrl" placeholder="Paste a link, or name a book or project" autocomplete="off">
-            <button class="btn-blue" type="submit">Add</button>
-          </form>
-          <p id="libErr" class="rep-err"></p>
-          <div id="libGrid" class="lib-grid"></div>
-        </section>
+      <!-- Library -->
+      <section class="blk lib-wrap" data-k="library">
+        <div class="blk-h lib-head"><h2>Library</h2><span class="blk-sub">What you're reading, watching and working on</span><button class="grip" aria-label="Drag to rearrange"><svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg></button></div>
+        <form id="libForm" class="g lib-add">
+          <input id="libUrl" placeholder="Paste a link, or name a book or project" autocomplete="off">
+          <button class="btn-ink" type="submit">Add</button>
+        </form>
+        <p id="libErr" class="rep-err"></p>
+        <div id="libGrid" class="lib-grid"></div>
+      </section>
 
-        <!-- Agenda: your thinking, sorted -->
-        <section class="g agenda">
-          <div class="g-head"><span class="g-h">Agenda</span>
-            <div class="seg" id="agSeg"><span data-a="review">Review</span><span data-a="dive">Deep dives</span><span data-a="todo">To do</span></div>
-          </div>
-          <div class="ag-hard"><p class="g-label s2">Today's hard thing</p><div id="hardBody"></div></div>
-          <p id="agSub" class="s2 ag-subline"></p>
-          <div id="agBody"></div>
-          <div id="agFoot" class="ag-foot"></div>
-        </section>
+      <!-- Agenda -->
+      <section class="g blk agenda" data-k="agenda">
+        <div class="blk-h"><h2>Agenda</h2>
+          <div class="seg" id="agSeg"><span data-a="review">Review</span><span data-a="dive">Deep dives</span><span data-a="todo">To do</span></div>
+          <button class="grip" aria-label="Drag to rearrange"><svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg></button>
+        </div>
+        <div class="ag-hard"><p class="g-label s2">Today's hard thing</p><div id="hardBody"></div></div>
+        <p id="agSub" class="s2 ag-subline"></p>
+        <div id="agBody"></div>
+        <div id="agFoot" class="ag-foot"></div>
+      </section>
       </div>
       <div class="tb-space"></div>
     </div>
@@ -131,9 +150,8 @@
       <button id="modeType" class="bar-btn" aria-label="Type with the keyboard"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg></button>
     </div>
     <span class="bar-div"></span>
-    <div class="pens" id="pagePens">
-      <button data-c="0" class="pen p0" aria-label="Ink"></button><button data-c="1" class="pen p1" aria-label="Blue"></button><button data-c="2" class="pen p2" aria-label="Red"></button><button data-c="3" class="pen p3" aria-label="Green"></button><button data-c="4" class="pen p4" aria-label="Orange"></button>
-      <button data-tool="eraser" class="bar-btn" aria-label="Eraser"><svg viewBox="0 0 24 24"><path d="M15 4l5 5-9 9H6l-3-3z"/><path d="M9 18h11"/></svg></button>
+    <div class="tray" id="pagePens" aria-label="Pens">
+      <button data-c="0" class="tool pen-ink" aria-label="Ink pen"></button><button data-c="1" class="tool pen-blue" aria-label="Blue pen"></button><button data-c="2" class="tool pen-red" aria-label="Red pen"></button><button data-c="5" class="tool marker-yellow" aria-label="Yellow highlighter"></button><button data-c="6" class="tool marker-green" aria-label="Green highlighter"></button><button data-tool="eraser" class="tool eraser" aria-label="Eraser"></button>
     </div>
     <button id="undo" class="bar-btn" aria-label="Undo last stroke"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
     <button id="clearPage" class="bar-btn" aria-label="Clear the page"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
@@ -224,7 +242,7 @@
   </div>
 </div>
 
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status"><div class="t-mini" id="tMini"></div><div class="t-text"><b id="tTitle"></b><span id="tSub"></span></div></div>
 
 <script type="module" src="app.js"></script>
 </body>

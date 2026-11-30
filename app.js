@@ -39,7 +39,13 @@ function clusterColor(name) {
 
 let toastTimer;
 function toast(msg, ms = 2600) {
-  const t = $('toast'); t.textContent = msg; t.classList.add('on');
+  const o = typeof msg === 'string' ? { title: msg } : msg;
+  const t = $('toast'), mini = $('tMini');
+  $('tTitle').textContent = o.title.charAt(0).toUpperCase() + o.title.slice(1);
+  $('tSub').textContent = o.sub || '';
+  mini.innerHTML = ''; mini.hidden = !o.grid;
+  if (o.grid) for (let i = 0; i < 15; i++) { const c = document.createElement('i'); mini.append(c); setTimeout(() => { if (i < o.grid) c.className = i % 4 === 0 ? 'b' : 'g'; }, 160 + i * 45); }
+  t.classList.remove('on'); void t.offsetWidth; t.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), ms);
 }
 
@@ -260,12 +266,18 @@ async function processQueue() {
         if (!note.typeSet) { note.due = null; applyType(note, out.type); }
         if (out.sourceTitle && note.sourceId) nameSourceFromNote(note.sourceId, out.sourceTitle).catch(() => {});
         note.goalIds = [...new Set([...(note.goalIds || []), ...out.goalIds])];
+        note.ask = out.ask; note.highlights = out.highlights;
         // Focus goals are paused: marked goals are no longer pinned from notes.
         placeNear(note);
         await db.putNote(note);
         web.dirty = true; web.heat(0.6); refreshHome();
-        const extra = out.links.length ? ` · ${out.links.length} link${out.links.length > 1 ? 's' : ''}` : '';
-        toast(`${out.cluster}${extra}`);
+        // A toast that shows its work: the little grid fills as it appears.
+        const said = [];
+        if (out.links.length) said.push(`${out.links.length} connection${out.links.length > 1 ? 's' : ''}`);
+        if (out.questions?.length) said.push(`${out.questions.length} question${out.questions.length > 1 ? 's' : ''} added`);
+        if (out.todos?.length) said.push(`${out.todos.length} to do`);
+        if (out.ask) said.push('Loom has a question for you');
+        toast({ title: `Sorted into ${out.cluster}`, sub: said.join(' · ') || (note.type === 'remember' ? 'first review tomorrow' : 'filed'), grid: Math.min(15, 6 + out.links.length * 3 + (out.questions?.length || 0) * 2 + (out.ask ? 2 : 0)) }, 3600);
       } catch (err) {
         console.error(err);
         const code = err.code;

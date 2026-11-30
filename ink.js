@@ -4,7 +4,9 @@
 
 export const BASE_WIDTH = 2.7;
 // Pen colors for drawings and diagrams. 0 is the page's own ink (follows light/dark).
-export const PEN_COLORS = [null, '#0A84FF', '#FF453A', '#30D158', '#FF9F0A'];
+export const PEN_COLORS = [null, '#0A84FF', '#FF453A', '#30D158', '#FF9F0A', '#FFD60A', '#7EDC6F'];
+// Colors 5 and 6 are highlighters: wide, flat, translucent, laid under the meaning of the page.
+export const isHighlighter = c => c >= 5;
 
 // Apple Pencil reports light handwriting at low pressure; a sqrt curve keeps
 // normal writing full-bodied while still letting a hard press go bold.
@@ -59,6 +61,16 @@ function densify(src, step = 2) {
 }
 
 export function drawStroke(ctx, s, extra) {
+  if (isHighlighter(s.c)) {
+    const pts = extra && extra.length ? s.pts.concat(extra) : s.pts;
+    ctx.save();
+    ctx.globalAlpha = .38; ctx.strokeStyle = PEN_COLORS[s.c]; ctx.lineWidth = 16; ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+    if (pts.length === 1) ctx.lineTo(pts[0][0] + 1, pts[0][1]);
+    ctx.stroke(); ctx.restore(); return;
+  }
   if (s.c && PEN_COLORS[s.c]) {
     ctx.save(); ctx.fillStyle = PEN_COLORS[s.c];
     drawStrokeShape(ctx, s, extra);

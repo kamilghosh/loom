@@ -674,8 +674,8 @@ function renderLibrary() {
     const foot = el('div', 'lib-foot');
     foot.append(el('span', 'lib-host s2', it.host || (list.length ? `${list.length} note${list.length > 1 ? 's' : ''}` : 'added ' + new Date(it.added).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))));
     const acts = el('span', 'lib-acts');
-    if (it.url && /^https:\/\//i.test(it.url)) { const a = el('a', 'lib-act', '↗'); a.href = it.url; a.target = '_blank'; a.rel = 'noopener'; a.title = 'Open the link'; a.onclick = e => e.stopPropagation(); acts.append(a); }
-    const fin = el('button', 'lib-act', it.done ? '↺' : '✓'); fin.title = it.done ? 'Back to active' : 'Mark finished';
+    if (it.url && /^https:\/\//i.test(it.url)) { const a = el('a', 'lib-act'); a.innerHTML = ICON.open; a.href = it.url; a.target = '_blank'; a.rel = 'noopener'; a.title = 'Open the link'; a.setAttribute('aria-label', 'Open the link'); a.onclick = e => e.stopPropagation(); acts.append(a); }
+    const fin = iconBtn(it.done ? 'back' : 'check', 'lib-act', it.done ? 'Back to active' : 'Mark finished');
     fin.onclick = async e => { e.stopPropagation(); it.done = !it.done; if (it.done && cur === it.id) await setCurrent(null); await saveLibrary(); renderLibrary(); renderAgenda(); };
     acts.append(fin);
     foot.append(acts); c.append(foot);
@@ -813,6 +813,155 @@ function initWriteCard() {
   $('libUrl').oninput = () => { $('libErr').textContent = ''; };
 }
 
+// ---------- icons: one thin, rounded family ----------
+const ICON = {
+  open: '<svg viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 01-1 1H6a1 1 0 01-1-1V7a1 1 0 011-1h4"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg>',
+  spark: '<svg viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
+};
+const iconBtn = (name, cls, label) => { const b = el('button', cls); b.innerHTML = ICON[name]; b.setAttribute('aria-label', label); b.title = label; return b; };
+
+// ---------- From Loom: your notes in their own form, then what Loom noticed ----------
+let threadShown = 5;
+const timeLabel = t => new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+function noteEmbed(n, label) {
+  const e = el('button', 'embed');
+  e.append(el('span', 'embed-src', label));
+  if (n.kind !== 'text' && n.strokes?.length) {
+    const cv = renderNote(n, { maxW: 900, maxH: 4000, color: isDarkHome() ? '#f2efe8' : '#22201c' });
+    cv.className = 'embed-ink'; e.append(cv);
+  }
+  const lines = (n.text || '').split(/\n+/).map(l => l.replace(/^[\s•◦\-–*↳>]+/, '').trim()).filter(Boolean);
+  const hl = (n.highlights || []).filter(Boolean);
+  const q = el('p', 'embed-text');
+  if (hl.length) { for (const h of hl.slice(0, 2)) { const m = el('mark', null, h); q.append(m, document.createTextNode(' ')); } }
+  else q.textContent = lines.slice(0, n.kind === 'text' ? 4 : 2).join(' · ').slice(0, 220);
+  if (q.textContent.trim()) e.append(q);
+  e.onclick = () => ctx.openSheet(n);
+  return e;
+}
+
+function bubble(text, kind, onTap) {
+  const b = el('button', 'bub' + (kind ? ' ' + kind : ''), text);
+  if (onTap) b.onclick = onTap; else b.disabled = true;
+  return b;
+}
+
+async function renderLoom() {
+  const box = $('loomThread'); if (!box) return;
+  box.innerHTML = '';
+  const done = ctx.notes().filter(n => n.status === 'done').sort((a, b) => b.created - a.created);
+  const pending = ctx.notes().filter(n => n.status === 'pending').length;
+  let asks = 0; for (const n of done) { if (n.ask) asks++; asks += (n.questions || []).filter(q => !q.done).length; }
+  $('loomSub').textContent = pending ? `reading ${pending} new note${pending > 1 ? 's' : ''}…` : asks ? `${asks} question${asks > 1 ? 's' : ''} waiting` : '';
+  const g = await ctx.db.get('gap').catch(() => null);
+  if (g?.question && !g.done) {
+    const grp = el('div', 'grp-thread');
+    grp.append(el('p', 'ts', `Across your notes · ${timeLabel(g.at)}`));
+    grp.append(bubble(g.question, 'loom', () => explore({ text: g.question, noteId: g.ids?.[0] || null, idx: -1 })));
+    box.append(grp);
+  }
+  if (!done.length) {
+    box.append(el('p', 'empty', pending ? 'Loom is reading what you just wrote…' : 'Write something and Loom will reply here with what it notices: the questions in your thinking, and how it connects.'));
+    $('loomMore').hidden = true; return;
+  }
+  for (const n of done.slice(0, threadShown)) {
+    const grp = el('div', 'grp-thread');
+    grp.append(el('p', 'ts', timeLabel(n.created)));
+    grp.append(noteEmbed(n, `Your note${n.source ? ' · ' + n.source : ''}`));
+    if (n.ask) grp.append(bubble(n.ask, 'loom', () => explore({ text: n.ask, noteId: n.id, idx: -2 })));
+    (n.questions || []).forEach((q, idx) => { if (!q.done && idx < 2) grp.append(bubble(`You asked: ${q.text}`, 'mine', () => explore({ text: q.text, noteId: n.id, idx }))); });
+    const link = (n.links || [])[0], other = link && ctx.notes().find(m => m.id === link.id);
+    if (other) {
+      const c = noteEmbed(other, `Connected · ${link.reason || 'related'}`); c.classList.add('linked'); grp.append(c);
+    }
+    const parts = [];
+    if ((n.links || []).length) parts.push(`${n.links.length} connection${n.links.length > 1 ? 's' : ''}`);
+    const openQ = (n.questions || []).filter(q => !q.done).length; if (openQ) parts.push(`${openQ} open question${openQ > 1 ? 's' : ''}`);
+    if (n.cluster) parts.push(n.cluster);
+    if (parts.length) grp.append(el('p', 'thread-meta', '↳ ' + parts.join(' · ')));
+    box.append(grp);
+  }
+  $('loomMore').hidden = done.length <= threadShown;
+}
+
+// ---------- the memory ring: four weeks of notes, with a hand sweeping round ----------
+let ringRaf = 0, ringAngle = -Math.PI / 2;
+function drawRing() {
+  const cv = $('ring'); if (!cv) return;
+  const S = 76, d = devicePixelRatio || 1;
+  if (cv.width !== S * d) { cv.width = S * d; cv.height = S * d; cv.style.width = cv.style.height = S + 'px'; }
+  const x = cv.getContext('2d'); x.setTransform(d, 0, 0, d, 0, 0); x.clearRect(0, 0, S, S);
+  const c = S / 2, ink = (document.getElementById('home').classList.contains('wall-light')) ? '34,32,28' : '245,240,230';
+  const now = Date.now(), weekStart = startOfDay(now) - new Date().getDay() * DAY;
+  for (let w = 0; w < 4; w++) {
+    const r = 12 + w * 7;
+    x.strokeStyle = `rgba(${ink},.1)`; x.lineWidth = 4.5; x.beginPath(); x.arc(c, c, r, 0, 6.283); x.stroke();
+  }
+  for (const n of ctx.notes()) {
+    const w = Math.floor((weekStart + 7 * DAY - n.created) / (7 * DAY)); if (w < 0 || w > 3) continue;
+    const r = 12 + w * 7, f = ((n.created - (weekStart - w * 7 * DAY)) / (7 * DAY));
+    const a0 = -Math.PI / 2 + f * 6.283, len = .12 + Math.min(.35, (n.text || '').length / 2400);
+    x.strokeStyle = `rgba(${ink},.85)`; x.lineWidth = 4.5; x.beginPath(); x.arc(c, c, r, a0, a0 + len); x.stroke();
+  }
+  x.strokeStyle = '#FF453A'; x.lineWidth = 4.5; x.lineCap = 'round';
+  x.beginPath(); x.arc(c, c, 33, ringAngle, ringAngle + .28); x.stroke(); x.lineCap = 'butt';
+}
+function spinRing() {
+  cancelAnimationFrame(ringRaf);
+  let last = 0;
+  const tick = t => {
+    if (document.hidden || !$('home').classList.contains('active')) { ringRaf = requestAnimationFrame(tick); return; }
+    if (t - last > 33) { ringAngle += .012; drawRing(); last = t; }
+    ringRaf = requestAnimationFrame(tick);
+  };
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) ringRaf = requestAnimationFrame(tick); else drawRing();
+}
+
+// ---------- blocks: drag the page into your own order ----------
+const BLOCKS = ['write', 'loom', 'year', 'library', 'agenda'];
+function applyOrder() {
+  const host = $('blocks'), saved = ctx.settings().blockOrder;
+  const order = Array.isArray(saved) ? saved.filter(k => BLOCKS.includes(k)).concat(BLOCKS.filter(k => !saved.includes(k))) : BLOCKS;
+  for (const k of order) { const b = host.querySelector(`.blk[data-k="${k}"]`); if (b) host.append(b); }
+}
+function bindDrag() {
+  for (const g of document.querySelectorAll('#blocks .grip')) {
+    g.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      const blk = g.closest('.blk'), host = $('blocks');
+      let startY = e.clientY, base = blk.getBoundingClientRect().top;
+      blk.classList.add('dragging'); try { g.setPointerCapture(e.pointerId); } catch {}
+      const move = ev => {
+        const dy = ev.clientY - startY;
+        blk.style.transform = `translateY(${dy}px) scale(1.01) rotate(-.4deg)`;
+        const mid = blk.getBoundingClientRect().top + blk.offsetHeight / 2;
+        for (const s of [...host.children]) {
+          if (s === blk) continue;
+          const r = s.getBoundingClientRect(), sm = r.top + r.height / 2;
+          const before = s.compareDocumentPosition(blk) & Node.DOCUMENT_POSITION_FOLLOWING;
+          if ((before && mid > sm) || (!before && mid < sm)) {
+            host.insertBefore(blk, before ? s.nextSibling : s);
+            const nb = blk.getBoundingClientRect().top - dy; startY += nb - base; base = nb;
+            blk.style.transform = `translateY(${ev.clientY - startY}px) scale(1.01) rotate(-.4deg)`;
+            break;
+          }
+        }
+      };
+      const up = async () => {
+        g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up);
+        blk.classList.remove('dragging'); blk.style.transform = '';
+        await ctx.saveSettings({ blockOrder: [...host.children].map(b => b.dataset.k).filter(Boolean) });
+        renderGrid(); card?.resize();
+      };
+      g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
+    });
+  }
+}
+
 // ---------- agenda: your thinking, sorted ----------
 let agTab = 'review';
 
@@ -896,6 +1045,7 @@ async function renderAgenda() {
 }
 
 function explore(d) {
+  if (d.idx === -2) d = { ...d, idx: -3 }; // Loom's own question: answering it links back, nothing to tick
   ctx.setDive(d.noteId ? d : { ...d, noteId: null });
   renderWriteLabel(); focusWriteCard();
 }
@@ -911,14 +1061,16 @@ function syncSettingsUI() {
 export function refresh() {
   if (!ctx) return;
   const d = new Date();
-  $('hDate').textContent = d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const first = ctx.notes().reduce((m, n) => Math.min(m, n.created), Date.now());
+  const edition = Math.floor((startOfDay(Date.now()) - startOfDay(first)) / DAY) + 1;
+  $('hDate').textContent = `${d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })} · Edition ${edition}`;
   const today = startOfDay(Date.now()), all = ctx.notes();
   const written = all.filter(n => startOfDay(n.created) === today).length, dueN = due().length;
   const open = diveItems().length, todo = todoItems().filter(t => !t.done).length;
   const bits = [written ? `${written} thought${written > 1 ? 's' : ''} today` : 'Nothing written yet today'];
   if (dueN) bits.push(`${dueN} to review`); if (open) bits.push(`${open} open question${open > 1 ? 's' : ''}`); if (todo) bits.push(`${todo} to do`);
   $('hSummary').textContent = bits.join('  ·  ');
-  renderFocus(); renderGrid(); renderLibrary(); renderAgenda(); renderWriteLabel(); if (card) updateCardHint();
+  renderFocus(); renderGrid(); renderLibrary(); renderAgenda(); renderLoom(); renderWriteLabel(); drawRing(); if (card) updateCardHint();
 }
 
 export function refreshPanels() { if (ctx) { Promise.all([loadLibrary(), loadGoals()]).then(() => { renderFocus(); renderLibrary(); renderAgenda(); renderWriteLabel(); }); renderHard(); } }
@@ -949,6 +1101,9 @@ export async function initHome(c) {
   if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage();
   paintWall(); syncSettingsUI();
   await Promise.all([loadLibrary(), loadGoals()]);
+  applyOrder(); bindDrag();
+  $('loomMore').onclick = () => { threadShown += 5; renderLoom(); };
   initWriteCard();
+  spinRing();
   refresh(); renderHard();
 }

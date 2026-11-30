@@ -9,7 +9,7 @@ export function claudeSampler() {
   if (!window.claude?.use) return Promise.resolve(null);
   return (samplerPromise ||= window.claude.use('sample').catch(() => null));
 }
-const FILE_SHAPE = '{"text": string, "summary": string, "cluster": string, "type": "remember" | "thought" | "todo", "todos": [string], "questions": [string], "sourceTitle": string, "goals": [{"text": string, "stars": number}], "goalIds": [string], "links": [{"id": string, "reason": string}]}';
+const FILE_SHAPE = '{"text": string, "summary": string, "cluster": string, "type": "remember" | "thought" | "todo", "todos": [string], "questions": [string], "sourceTitle": string, "goals": [{"text": string, "stars": number}], "goalIds": [string], "ask": string, "highlights": [string], "links": [{"id": string, "reason": string}]}';
 const REWEAVE_SHAPE = '{"clusters": [{"name": string, "ids": [string]}], "links": [{"a": string, "b": string, "reason": string}], "types": [{"id": string, "type": "remember" | "thought" | "todo"}]}';
 function samplerError(e) {
   const err = new Error(e?.message || 'Claude could not answer');
@@ -39,6 +39,8 @@ For each new thought you:
    - "remember": notes on something they consumed or are learning (a lecture, video, book, article, course, conversation): ideas, facts, frameworks, their own questions or summaries, where holding onto it and being able to recall and explain it later is worth it. A thought written while a source is set leans strongly toward "remember".
    - "todo": the note is mainly an action they intend to take.
    - "thought": everything else: a general idea, reflection, opinion, feeling, observation, plan-in-progress.
+11. Passages they marked with a highlighter (wide translucent yellow or green strokes over the writing) are what they consider most important. Return those passages' words as highlights. Usually empty.
+12. ask: ONE question you, Loom, want to ask them about this note: point at a gap, an unexamined assumption, a tension with an earlier thought, or a connection worth testing. Anchor it in their own words, under 30 words. Never answer it, never advise. If nothing is worth asking, return an empty string.
 9. Goals: if the note lists goals or priorities and the person marked some of them (stars, circles, checkmarks, underlines, "top", numbering them as most important), return only the marked ones in their words, with stars = how strongly marked (1 to 3, e.g. the number of stars drawn). Never invent goals and never return unmarked items. Usually empty.
 10. goalIds: the ids of their existing focus goals (listed below, if any) that this note genuinely serves or moves forward. Usually zero or one.
 8. If the note names the work it is about (an article, video, book or course title, and author if given), return it as sourceTitle, e.g. "How to Manage Multiple Interests, Sam Rinko". Otherwise return an empty string.
@@ -48,7 +50,7 @@ For each new thought you:
 const FILE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['text', 'summary', 'cluster', 'type', 'todos', 'questions', 'sourceTitle', 'goals', 'goalIds', 'links'],
+  required: ['text', 'summary', 'cluster', 'type', 'todos', 'questions', 'sourceTitle', 'goals', 'goalIds', 'ask', 'highlights', 'links'],
   properties: {
     text: { type: 'string' },
     summary: { type: 'string' },
@@ -59,6 +61,8 @@ const FILE_SCHEMA = {
     sourceTitle: { type: 'string' },
     goals: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'stars'], properties: { text: { type: 'string' }, stars: { type: 'integer' } } } },
     goalIds: { type: 'array', items: { type: 'string' } },
+    ask: { type: 'string' },
+    highlights: { type: 'array', items: { type: 'string' } },
     links: {
       type: 'array',
       items: {
@@ -171,6 +175,8 @@ export async function fileNote(apiKey, note, others, goals = []) {
     questions: (Array.isArray(out?.questions) ? out.questions : []).map(t => String(t).trim()).filter(Boolean).slice(0, 6),
     sourceTitle: String(out?.sourceTitle || '').trim().slice(0, 120),
     goals: (Array.isArray(out?.goals) ? out.goals : []).map(g => ({ text: String(g?.text || '').trim().slice(0, 80), stars: Math.min(3, Math.max(1, Math.round(+g?.stars || 1))) })).filter(g => g.text).slice(0, 8),
+    ask: String(out?.ask || '').trim().slice(0, 240),
+    highlights: (Array.isArray(out?.highlights) ? out.highlights : []).map(h => String(h).trim()).filter(Boolean).slice(0, 6),
     goalIds: (Array.isArray(out?.goalIds) ? out.goalIds : []).map(String).filter(id => goals.some(g => g.id === id)).slice(0, 3),
     links: (Array.isArray(out?.links) ? out.links : [])
       .map(l => ({ id: String(l?.id ?? ''), reason: String(l?.reason ?? '') }))
