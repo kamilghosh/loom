@@ -143,7 +143,7 @@ function dayCaption(t, s) {
   return `${label} · ${areas || 'unsorted'} · ${parts.join(', ')}${s.notes ? ' · tap to open' : ''}`;
 }
 
-const shown = s => s && (!focusArea || s.areas[focusArea]);
+const shown = s => s && (ctx.settings().focusGoal ? s.list.some(n => (n.goalIds || []).includes(ctx.settings().focusGoal)) : (!focusArea || s.areas[focusArea]));
 // Calendar style: a glowing blue wall with a black grid (default), or plain glass.
 const blueCal = () => false;
 const inkRGB = () => isDarkHome() ? '245,245,247' : '29,29,31';
@@ -174,7 +174,7 @@ function drawYear(cv, stats) {
     const r = Math.max(2, cell / 4);
     x.beginPath(); x.roundRect(X, Y, cell, cell, r);
     if (t > today) { x.strokeStyle = empty; x.lineWidth = 1; x.stroke(); continue; }
-    if (shown(s)) { const area = focusArea || s.top; x.fillStyle = `rgba(${area ? areaRGB(area) : '142,142,147'},${.34 + s.lv * .165})`; }
+    if (shown(s)) { const fg = goals.find(g => g.id === focusGoalId()), area = focusArea || s.top; x.fillStyle = `rgba(${fg ? goalColor(fg) : area ? areaRGB(area) : '142,142,147'},${.34 + s.lv * .165})`; }
     else x.fillStyle = empty;
     x.fill();
     if (t === today) { x.strokeStyle = '#0A84FF'; x.lineWidth = 2; x.beginPath(); x.roundRect(X - 1, Y - 1, cell + 2, cell + 2, r + 1); x.stroke(); }
@@ -219,7 +219,7 @@ function drawInkMonth(cv, stats) {
     x.fillStyle = `rgba(${ink},${t > today ? .3 : .6})`; x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
     x.fillText(String(d), X + 7, Y + 15);
     if (!shown(s)) continue;
-    const list = focusArea ? s.list.filter(n => n.cluster === focusArea) : s.list, n = list[0];
+    const fgid = focusGoalId(), list = fgid ? s.list.filter(n => (n.goalIds || []).includes(fgid)) : focusArea ? s.list.filter(n => n.cluster === focusArea) : s.list, n = list[0];
     if (!n) continue;
     const area = n.cluster || s.top;
     x.fillStyle = `rgb(${area ? areaRGB(area) : '142,142,147'})`;
@@ -255,7 +255,8 @@ function renderGrid() {
     cv.addEventListener('click', e => {
       const c = at(e); if (!c) return;
       $('hHover').textContent = dayCaption(c.t, c.s);
-      const list = c.s ? (focusArea ? c.s.list.filter(n => n.cluster === focusArea) : c.s.list) : [];
+      const fgid = focusGoalId();
+      const list = c.s ? (fgid ? c.s.list.filter(n => (n.goalIds || []).includes(fgid)) : focusArea ? c.s.list.filter(n => n.cluster === focusArea) : c.s.list) : [];
       if (list.length) ctx.openSheet(list[0]);
     });
   }
@@ -467,6 +468,87 @@ async function renderHard() {
   }
 }
 
+// ---------- focus goals: what you starred as mattering most ----------
+const GOAL_RGB = ['255,159,10', '255,55,95', '191,90,242', '48,209,88', '64,200,224', '94,92,230', '172,142,104', '0,199,190'];
+let goals = [];
+export const getGoals = () => goals;
+const activeGoals = () => goals.filter(g => !g.done).sort((a, b) => (b.stars - a.stars) || (a.created - b.created));
+const goalColor = g => GOAL_RGB[Math.max(0, goals.indexOf(g)) % GOAL_RGB.length];
+const focusGoalId = () => ctx.settings().focusGoal || null;
+const goalNotes = g => ctx.notes().filter(n => (n.goalIds || []).includes(g.id));
+
+async function loadGoals() { const v = await ctx.db.get('goals').catch(() => null); goals = Array.isArray(v?.items) ? v.items : []; }
+async function saveGoals() { await ctx.db.set('goals', { items: goals }); }
+
+export async function addGoals(list, noteId) {
+  let added = 0;
+  for (const g of list) {
+    const key = g.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const have = goals.find(x => x.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === key);
+    if (have) { have.stars = Math.max(have.stars, g.stars); continue; }
+    goals.push({ id: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), text: g.text, stars: g.stars || 1, fromNote: noteId || null, created: Date.now() });
+    added++;
+  }
+  await saveGoals(); renderFocus();
+  if (added) ctx.toast(`${added} goal${added > 1 ? 's' : ''} pinned to Focus`);
+}
+
+async function setFocusGoal(id) {
+  await ctx.saveSettings({ focusGoal: id || '' });
+  renderFocus(); renderGrid(); renderWriteLabel();
+}
+
+function renderFocus() {
+  const box = $('focusRow'); if (!box) return;
+  box.innerHTML = '';
+  const cur = focusGoalId(), list = activeGoals();
+  $('focusSub').textContent = list.length ? 'Tap a goal to write toward it and see its days' : '';
+  if (!list.length) box.append(el('p', 'focus-empty', 'Star or circle what matters most in a note and it gets pinned here. Or add a goal yourself.'));
+  for (const g of list) {
+    const ns = goalNotes(g), rgb = goalColor(g), last = ns.length ? Math.max(...ns.map(n => n.created)) : 0;
+    const c = el('div', 'goal-card' + (g.id === cur ? ' on' : ''));
+    c.style.setProperty('--goal', `rgb(${rgb})`);
+    const stars = el('button', 'goal-stars', '★'.repeat(g.stars) + '☆'.repeat(3 - g.stars));
+    stars.title = 'Tap to change how much it matters';
+    stars.onclick = async e => { e.stopPropagation(); g.stars = g.stars % 3 + 1; await saveGoals(); renderFocus(); };
+    c.append(stars, el('p', 'goal-title', g.text));
+    // the last 14 days: a dot for each day you wrote toward it
+    const dots = el('div', 'goal-dots');
+    for (let k = 13; k >= 0; k--) {
+      const day = startOfDay(Date.now() - k * DAY), hit = ns.some(n => startOfDay(n.created) === day);
+      const dot = el('i'); if (hit) dot.className = 'on'; dots.append(dot);
+    }
+    c.append(dots);
+    c.append(el('p', 'goal-meta', ns.length ? `${ns.length} note${ns.length > 1 ? 's' : ''} · last ${when(last)}` : 'nothing written toward it yet'));
+    if (g.id === cur) {
+      const acts = el('div', 'goal-acts');
+      const ren = el('button', null, 'Rename');
+      ren.onclick = e => {
+        e.stopPropagation();
+        const t = c.querySelector('.goal-title'), inp = el('input', 'goal-rename'); inp.value = g.text; t.replaceWith(inp); inp.focus(); inp.select();
+        inp.onclick = ev => ev.stopPropagation();
+        inp.onkeydown = ev => { if (ev.key === 'Enter') inp.blur(); };
+        inp.onblur = async () => { const v = inp.value.trim(); if (v) { g.text = v; await saveGoals(); } renderFocus(); renderWriteLabel(); };
+      };
+      const done = el('button', null, 'Reached');
+      done.onclick = async e => { e.stopPropagation(); g.done = true; g.doneAt = Date.now(); await saveGoals(); await setFocusGoal(null); ctx.toast(`${g.text}: marked as reached`); };
+      acts.append(ren, done); c.append(acts);
+    }
+    c.onclick = () => setFocusGoal(g.id === cur ? null : g.id);
+    box.append(c);
+  }
+  const add = el('div', 'goal-card add');
+  add.append(el('span', 'goal-plus', '+'), el('p', 'goal-meta', 'Add a goal'));
+  add.onclick = () => {
+    if (add.querySelector('input')) return;
+    add.innerHTML = '';
+    const inp = el('input', 'goal-rename'); inp.placeholder = 'What matters to you?'; add.append(inp); inp.focus();
+    inp.onkeydown = async ev => { if (ev.key === 'Enter' && inp.value.trim()) { await addGoals([{ text: inp.value.trim(), stars: 1 }], null); } if (ev.key === 'Escape') renderFocus(); };
+    inp.onblur = () => setTimeout(renderFocus, 150);
+  };
+  box.append(add);
+}
+
 // ---------- library: what you're reading, watching and working on ----------
 const KIND_RGB = { Reading: '48,209,88', Watching: '255,159,10', Listening: '64,200,224', 'Working on': '94,92,230' };
 let library = [];
@@ -599,7 +681,9 @@ function cardHeight() { return Math.max(startHeight(), Math.min(640, parseInt($(
 function renderWriteLabel() {
   const s = ctx.settings(), dive = ctx.currentDive?.();
   const lbl = $('wcLabel'), clr = $('wcClear');
+  const fg = goals.find(g => g.id === s.focusGoal && !g.done);
   if (dive) { lbl.textContent = `Exploring · ${dive.text}`; clr.hidden = false; clr.onclick = () => { ctx.setDive(null); renderWriteLabel(); }; }
+  else if (fg) { lbl.textContent = `Toward · ${fg.text}${s.source ? ' · ' + s.source : ''}`; clr.hidden = false; clr.onclick = () => setFocusGoal(null); }
   else if (s.source) {
     const it = library.find(i => i.id === s.sourceId);
     lbl.textContent = `${it?.kind || 'Reading'} · ${s.source}`; clr.hidden = false; clr.onclick = () => setCurrent(null);
@@ -697,6 +781,12 @@ function diveItems() {
   const items = [];
   for (const n of ctx.notes()) (n.questions || []).forEach((q, idx) => { if (!q.done) items.push({ kind: 'Your question', text: q.text, sub: `${new Date(n.created).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}${n.source ? ' · ' + n.source : ''}`, n, idx, at: n.created }); });
   items.sort((a, b) => b.at - a.at);
+  for (const g of activeGoals()) {
+    const ns = goalNotes(g), last = ns.length ? Math.max(...ns.map(n => n.created)) : g.created;
+    const quiet = Math.round((Date.now() - last) / DAY);
+    if (quiet >= 10 && !(g.snoozed && Date.now() - g.snoozed < 10 * DAY))
+      items.unshift({ kind: 'Quiet goal', text: `${g.text}: nothing written toward it in ${quiet} days. What is one small step?`, sub: '★'.repeat(g.stars), goal: g, at: last });
+  }
   for (const it of library) {
     if (it.done) continue;
     const list = notesFor(it); if (!list.length) continue;
@@ -741,7 +831,8 @@ async function renderAgenda() {
     if (g?.question && !g.done) row('A gap', g.question, g.about || 'from across your notes', () => explore({ text: g.question, noteId: g.ids?.[0] || null, idx: -1 }), async () => { await ctx.db.set('gap', { ...g, done: true }); });
     if (!dives.length && !(g?.question && !g.done)) box.append(el('p', 's2 empty', 'When you ask a question in a note, it lands here so it doesn\'t get lost.'));
     for (const d of dives.slice(0, 8)) {
-      if (d.n) row(d.kind, d.text, d.sub, () => explore({ text: d.text, noteId: d.n.id, idx: d.idx }), async () => { d.n.questions[d.idx].done = true; d.n.questions[d.idx].doneAt = Date.now(); await ctx.db.putNote(d.n); });
+      if (d.goal) row(d.kind, d.text, d.sub, async () => { await setFocusGoal(d.goal.id); focusWriteCard(); }, async () => { d.goal.snoozed = Date.now(); await saveGoals(); });
+      else if (d.n) row(d.kind, d.text, d.sub, () => explore({ text: d.text, noteId: d.n.id, idx: d.idx }), async () => { d.n.questions[d.idx].done = true; d.n.questions[d.idx].doneAt = Date.now(); await ctx.db.putNote(d.n); });
       else row(d.kind, d.text, d.sub, async () => { await setCurrent(d.item); focusWriteCard(); }, async () => { d.item.done = true; await saveLibrary(); renderLibrary(); });
     }
     if (ctx.notes().filter(n => n.status === 'done').length >= 3) {
@@ -782,10 +873,10 @@ export function refresh() {
   if (!ctx) return;
   const d = new Date();
   $('hDate').textContent = d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
-  renderGrid(); renderLibrary(); renderAgenda(); renderWriteLabel(); if (card) updateCardHint();
+  renderFocus(); renderGrid(); renderLibrary(); renderAgenda(); renderWriteLabel(); if (card) updateCardHint();
 }
 
-export function refreshPanels() { if (ctx) { loadLibrary().then(() => { renderLibrary(); renderAgenda(); }); renderHard(); } }
+export function refreshPanels() { if (ctx) { Promise.all([loadLibrary(), loadGoals()]).then(() => { renderFocus(); renderLibrary(); renderAgenda(); renderWriteLabel(); }); renderHard(); } }
 export async function reloadWall() { if (!ctx) return; if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage(); paintWall(); syncSettingsUI(); renderGrid(); }
 
 export function onResize() { if (ctx) { paintWall(); renderGrid(); card?.resize(); } }
@@ -812,7 +903,7 @@ export async function initHome(c) {
   };
   if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage();
   paintWall(); syncSettingsUI();
-  await loadLibrary();
+  await Promise.all([loadLibrary(), loadGoals()]);
   initWriteCard();
   refresh(); renderHard();
 }

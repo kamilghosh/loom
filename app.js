@@ -2,7 +2,7 @@ import { db, initStorage, watch } from './db.js';
 import { normalize, renderNote } from './ink.js';
 import { InkSurface } from './surface.js';
 import { fileNote, reweave, claudeSampler } from './ai.js';
-import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall, nameSourceFromNote } from './home.js';
+import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall, nameSourceFromNote, getGoals, addGoals } from './home.js';
 
 const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -172,6 +172,7 @@ async function keepPage() {
 // Notes carry what you were reading or working on (from the Library), and any deep dive you were exploring.
 function noteContext() {
   const c = { source: settings.source || '', sourceId: settings.sourceId || '' };
+  if (settings.focusGoal) c.goalIds = [settings.focusGoal]; // writing toward a goal ties the note to it
   if (pendingDive) { c.dive = pendingDive.text; if (pendingDive.noteId) c.links = [{ id: pendingDive.noteId, reason: 'explores a question you raised' }]; }
   return c;
 }
@@ -253,12 +254,14 @@ async function processQueue() {
     for (const note of notes.filter(n => n.status === 'pending')) {
       try {
         const others = notes.filter(n => n.id !== note.id);
-        const out = await fileNote(settings.apiKey, note, others);
+        const out = await fileNote(settings.apiKey, note, others, getGoals().filter(g => !g.done));
         Object.assign(note, { text: out.text, summary: out.summary, cluster: out.cluster, links: out.links, status: 'done',
           todos: out.todos.map(t => ({ text: t, done: false })),
           questions: (out.questions || []).map(t => ({ text: t, done: false })) });
         if (!note.typeSet) { note.due = null; applyType(note, out.type); }
         if (out.sourceTitle && note.sourceId) nameSourceFromNote(note.sourceId, out.sourceTitle).catch(() => {});
+        note.goalIds = [...new Set([...(note.goalIds || []), ...out.goalIds])];
+        if (out.goals.length) addGoals(out.goals, note.id).catch(() => {});
         placeNear(note);
         await db.putNote(note);
         web.dirty = true; web.heat(0.6); refreshHome();
@@ -877,7 +880,7 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     onKV: (key, value) => {
       if (key === 'settings' && value) { const keep = settings.apiKey; settings = { ...settings, ...value, apiKey: keep }; reloadWall(); refreshHome(); }
       else if (key === 'wallpaper') reloadWall();
-      else if (key === 'gap' || key === 'hard') refreshPanels();
+      else if (key === 'gap' || key === 'hard' || key === 'library' || key === 'goals') refreshPanels();
     },
   });
   if (engine === 'key') processQueue();
