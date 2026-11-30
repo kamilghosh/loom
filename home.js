@@ -963,52 +963,102 @@ function bindDrag() {
   }
 }
 
-// ---------- your writing: your latest notes in your own hand, with what Loom asks ----------
-let writingShown = 6;
-function writingCard(n) {
-  const c = el('article', 'w-card' + (n.status === 'pending' ? ' pending' : ''));
-  const top = el('div', 'wn-top');
-  top.append(el('span', 'w-when', new Date(n.created).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })));
-  if (n.source) top.append(el('span', 'w-src', n.source));
-  c.append(top);
-  const body = el('button', 'w-body'); body.setAttribute('aria-label', 'Open this note');
-  if (n.kind !== 'text' && n.strokes?.length) {
-    const cv = renderNote(n, { maxW: 820, maxH: 5000, color: '#22201c' }); cv.className = 'w-ink'; body.append(cv);
-  } else {
-    body.append(el('p', 'w-text', (n.text || '').trim()));
+// ---------- your thinking: threads of your notes, your own key lines, and what to work at ----------
+let threadsShown = 6;
+
+function keyLines(notes, max = 2) {
+  const out = [], seen = new Set();
+  const clean = l => l.replace(/^[\s•◦\-–*↳>\d.)]+/, '').replace(/["“”]/g, '').trim();
+  for (const n of notes) for (const h of n.highlights || []) { const c = clean(h); if (c && !seen.has(c.toLowerCase())) { seen.add(c.toLowerCase()); out.push({ text: c, hl: true }); } }
+  for (const n of notes) {
+    if (out.length >= max) break;
+    const lines = (n.text || '').split(/\n+/).map(clean).filter(l => l.length >= 14 && l.length <= 150 && l.split(/\s+/).length >= 6 && /[a-z]{3}/i.test(l) && !/substack|youtube|^to do\b/i.test(l) && !(n.source && l.toLowerCase().startsWith(n.source.toLowerCase().slice(0, 20))));
+    const pick = lines.find(l => /[.?!]$|:/.test(l)) || lines[0];
+    if (pick && !seen.has(pick.toLowerCase())) { seen.add(pick.toLowerCase()); out.push({ text: pick, hl: false }); }
   }
-  body.onclick = () => ctx.openSheet(n);
-  c.append(body);
-  const hl = (n.highlights || []).filter(Boolean);
-  if (hl.length) { const p = el('p', 'w-hl'); for (const h of hl.slice(0, 2)) p.append(el('mark', null, h), document.createTextNode(' ')); c.append(p); }
-  if (n.status === 'pending') c.append(el('p', 'w-status', 'Loom is reading this…'));
-  else {
-    const q = n.ask ? { text: n.ask, idx: -2, mine: false } : (() => { const i = (n.questions || []).findIndex(x => !x.done); return i >= 0 ? { text: n.questions[i].text, idx: i, mine: true } : null; })();
-    if (q) {
-      const b = el('button', 'w-ask' + (q.mine ? ' mine' : ''));
-      b.append(el('span', 'w-ask-l', q.mine ? 'You asked' : 'Loom asks'), el('span', 'w-ask-q', q.text));
-      b.onclick = () => explore({ text: q.text, noteId: n.id, idx: q.idx });
-      c.append(b);
+  return out.slice(0, max);
+}
+
+function workItems(notes) {
+  const items = [];
+  for (const n of notes) {
+    if (n.ask) items.push({ kind: 'Loom asks', text: n.ask, rank: 0, act: () => explore({ text: n.ask, noteId: n.id, idx: -2 }) });
+    (n.questions || []).forEach((q, idx) => { if (!q.done) items.push({ kind: 'Your question', text: q.text, rank: 1, act: () => explore({ text: q.text, noteId: n.id, idx }) }); });
+    if (isRemember(n) && n.due && n.due <= Date.now()) items.push({ kind: `Review · ${RUNGS[(n.rung || 1) - 1]}`, text: 'Recall it from memory, then push it further', rank: 2, act: startReps });
+    (n.todos || []).forEach(t => { if (!t.done) items.push({ kind: 'To do', text: t.text, rank: 3, act: () => openAgenda('todo') }); });
+  }
+  return items.sort((a, b) => a.rank - b.rank);
+}
+
+function threads() {
+  const map = new Map();
+  for (const n of ctx.notes()) {
+    const key = n.sourceId ? 's:' + n.sourceId : n.source ? 's:' + n.source : 'a:' + (n.cluster || (n.status === 'pending' ? 'New' : 'Unsorted'));
+    const t = map.get(key) || { key, title: n.source || n.cluster || (n.status === 'pending' ? 'Just written' : 'Unsorted'), isSource: !!(n.sourceId || n.source), notes: [], last: 0 };
+    t.notes.push(n); t.last = Math.max(t.last, n.created, ...(n.reps || []).map(r => r.at)); map.set(key, t);
+  }
+  const list = [...map.values()];
+  for (const t of list) {
+    t.notes.sort((a, b) => b.created - a.created);
+    t.work = workItems(t.notes);
+    const rem = t.notes.filter(isRemember);
+    t.rung = rem.length ? rem.reduce((s, n) => s + (n.rung || 1), 0) / rem.length : 0;
+    const it = t.isSource ? library.find(i => i.id === t.notes[0].sourceId || i.title === t.title) : null;
+    t.kind = it?.kind || (t.isSource ? 'Reading' : null);
+    // what needs you most: open work first, then recency
+    t.score = t.work.filter(w => w.rank <= 2).length * 3 + t.work.length + (Date.now() - t.last < 3 * DAY ? 2 : 0);
+  }
+  return list.sort((a, b) => b.score - a.score || b.last - a.last);
+}
+
+function threadCard(t) {
+  const c = el('article', 'th-card');
+  const head = el('div', 'thc-head');
+  const titleWrap = el('div', 'thc-tw');
+  if (t.kind) { const k = el('span', 'thc-kind', t.kind); k.style.color = `rgb(${KIND_RGB[t.kind] || KIND_RGB.Reading})`; titleWrap.append(k); }
+  else if (t.notes[0].cluster) { const k = el('span', 'thc-kind', 'Area'); k.style.color = `rgb(${areaRGB(t.notes[0].cluster)})`; titleWrap.append(k); }
+  titleWrap.append(el('h3', 'thc-title', t.title));
+  head.append(titleWrap);
+  if (t.rung) {
+    const lad = el('span', 'thc-ladder'); lad.title = `How far up the question ladder: ${RUNGS[Math.round(t.rung) - 1]}`;
+    for (let i = 1; i <= 5; i++) lad.append(el('i', i <= Math.round(t.rung) ? 'on' : ''));
+    head.append(lad);
+  }
+  c.append(head);
+  const lines = keyLines(t.notes);
+  if (lines.length) {
+    const q = el('div', 'thc-lines');
+    for (const l of lines) { const p = el('p', 'thc-line'); if (l.hl) p.append(el('mark', null, l.text)); else p.textContent = l.text; q.append(p); }
+    c.append(q);
+  } else if (t.notes.some(n => n.status === 'pending')) c.append(el('p', 'thc-line muted', 'Loom is reading this…'));
+  if (t.work.length) {
+    const w = el('div', 'thc-work');
+    w.append(el('p', 'thc-wl', 'Work at'));
+    for (const it of t.work.slice(0, 2)) {
+      const b = el('button', 'thc-item' + (it.rank === 0 ? ' loom' : ''));
+      b.append(el('span', 'thc-ik', it.kind), el('span', 'thc-it', it.text));
+      b.onclick = it.act; w.append(b);
     }
-    const parts = [];
-    if ((n.links || []).length) parts.push(`${n.links.length} connection${n.links.length > 1 ? 's' : ''}`);
-    if (n.cluster) parts.push(n.cluster);
-    if (n.type === 'remember') parts.push(n.due && n.due <= Date.now() ? 'review due' : 'in your reviews');
-    if (parts.length) c.append(el('p', 'w-meta', parts.join(' · ')));
+    if (t.work.length > 2) { const m = el('button', 'thc-more', `${t.work.length - 2} more`); m.onclick = () => openAgenda(t.work[2].rank >= 3 ? 'todo' : 'dive'); w.append(m); }
+    c.append(w);
   }
+  const foot = el('button', 'thc-foot');
+  foot.textContent = `${t.notes.length} note${t.notes.length > 1 ? 's' : ''} · last ${when(t.last)}`;
+  foot.onclick = () => ctx.openSheet(t.notes[0]);
+  c.append(foot);
   return c;
 }
 
 function renderWriting() {
   const box = $('writingGrid'); if (!box) return;
   box.innerHTML = '';
-  const all = ctx.notes().slice().sort((a, b) => b.created - a.created);
-  const asks = all.filter(n => n.ask).length;
-  $('writingSub').textContent = all.length ? `${all.length} note${all.length > 1 ? 's' : ''}${asks ? ` · Loom has ${asks} question${asks > 1 ? 's' : ''}` : ''}` : '';
-  if (!all.length) { box.append(el('p', 'w-empty', 'Your notes will live here, in your own hand.')); $('writingMore').hidden = true; return; }
-  for (const n of all.slice(0, writingShown)) box.append(writingCard(n));
-  $('writingMore').hidden = all.length <= writingShown;
-  $('writingMore').textContent = `Show more (${all.length - writingShown})`;
+  const list = threads();
+  const open = list.reduce((s, t) => s + t.work.length, 0);
+  $('writingSub').textContent = list.length ? `${list.length} thread${list.length > 1 ? 's' : ''}${open ? ` · ${open} thing${open > 1 ? 's' : ''} to work at` : ''}` : '';
+  if (!list.length) { box.append(el('p', 'w-empty', 'Your threads of thinking will gather here, with what to work at next.')); $('writingMore').hidden = true; return; }
+  for (const t of list.slice(0, threadsShown)) box.append(threadCard(t));
+  $('writingMore').hidden = list.length <= threadsShown;
+  $('writingMore').textContent = `Show more threads (${list.length - threadsShown})`;
 }
 
 // ---------- at a glance ----------
@@ -1175,7 +1225,7 @@ export async function initHome(c) {
   paintWall(); syncSettingsUI();
   await Promise.all([loadLibrary(), loadGoals()]);
   applyOrder(); bindDrag();
-  $('writingMore').onclick = () => { writingShown += 6; renderWriting(); };
+  $('writingMore').onclick = () => { threadsShown += 6; renderWriting(); };
   for (const t of document.querySelectorAll('.glance .tile')) t.onclick = () => openAgenda(t.dataset.open);
   $('agendaSheet').addEventListener('click', e => { if (e.target.id === 'agendaSheet') { $('agendaSheet').classList.add('hidden'); refresh(); } });
   addEventListener('keydown', e => { if (e.key === 'Escape' && !$('agendaSheet').classList.contains('hidden')) { $('agendaSheet').classList.add('hidden'); refresh(); } });
