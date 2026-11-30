@@ -145,10 +145,8 @@ function dayCaption(t, s) {
 
 const shown = s => s && (!focusArea || s.areas[focusArea]);
 // Calendar style: a glowing blue wall with a black grid (default), or plain glass.
-const blueCal = () => (ctx.settings().calStyle || 'blue') === 'blue';
-const SIL = '4,6,26'; // silhouette black for the blue wall
-const inkRGB = () => blueCal() ? SIL : isDarkHome() ? '245,245,247' : '29,29,31';
-const panelInk = () => isDarkHome() ? '245,245,247' : '29,29,31';
+const blueCal = () => false;
+const inkRGB = () => isDarkHome() ? '245,245,247' : '29,29,31';
 
 function sizeCanvas(cv, W, H) {
   const d = devicePixelRatio || 1;
@@ -157,56 +155,29 @@ function sizeCanvas(cv, W, H) {
   const x = cv.getContext('2d'); x.setTransform(d, 0, 0, d, 0, 0); return x;
 }
 
-// Year: a woven tapestry. Each day is a band of thread in the color of what you thought about,
-// thicker with more and deeper thinking. Knots: ideas you can now explain. Stitches: days you drew.
-function drawTapestry(cv, stats) {
+// Year: a clean grid of days, colored by the area you thought about most, deeper with more thinking.
+function drawYear(cv, stats) {
   const year = new Date().getFullYear(), jan1 = new Date(year, 0, 1), off = jan1.getDay();
-  const W = Math.max(300, cv.parentElement.clientWidth), top = 16, cols = 53;
-  const cw = W / cols, rh = Math.max(9, Math.min(18, cw * 1.25)), H = top + rh * 7 + 4;
-  const x = sizeCanvas(cv, W, H), today = startOfDay(Date.now()), ink = inkRGB();
-  x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
-  x.fillStyle = blueCal() ? 'rgba(225,232,255,.75)' : `rgba(${ink},.45)`;
+  const W = Math.max(300, cv.parentElement.clientWidth), top = 18, cols = 53, gap = W > 700 ? 3 : 2;
+  const cell = (W - gap * (cols - 1)) / cols, H = top + cell * 7 + gap * 6 + 2;
+  const x = sizeCanvas(cv, W, H), today = startOfDay(Date.now()), ink = inkRGB(), dk = isDarkHome();
+  x.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'; x.fillStyle = `rgba(${ink},.5)`;
   for (let m = 0; m < 12; m++) {
-    const d = new Date(year, m, 1), idx = Math.round((d - jan1) / DAY) + off;
-    x.fillText(MONTHS[m], Math.floor(idx / 7) * cw + 1, 11);
+    const idx = Math.round((new Date(year, m, 1) - jan1) / DAY) + off;
+    x.fillText(MONTHS[m], Math.floor(idx / 7) * (cell + gap), 11);
   }
-  const blue = blueCal();
-  if (blue) {
-    x.strokeStyle = 'rgba(2,4,20,.62)'; x.lineWidth = 1.2;
-    for (let c = 0; c <= cols; c++) { x.beginPath(); x.moveTo(c * cw + .5, top); x.lineTo(c * cw + .5, top + rh * 7); x.stroke(); }
-    for (let r = 0; r <= 7; r++) { x.beginPath(); x.moveTo(0, top + r * rh + .5); x.lineTo(W, top + r * rh + .5); x.stroke(); }
-  } else {
-    x.strokeStyle = `rgba(${ink},.07)`; x.lineWidth = 1;
-    for (let c = 0; c <= cols; c++) { x.beginPath(); x.moveTo(c * cw + .5, top); x.lineTo(c * cw + .5, top + rh * 7); x.stroke(); }
-  }
+  const empty = dk ? 'rgba(118,118,128,.26)' : 'rgba(118,118,128,.16)';
   const cells = [];
   for (let t = jan1.getTime(), i = 0; new Date(t).getFullYear() === year; t = startOfDay(t + DAY * 1.5), i++) {
-    const idx = i + off, col = Math.floor(idx / 7), row = idx % 7, X = col * cw, Y = top + row * rh;
-    const s = stats.get(dayKey(t));
-    cells.push({ X, Y, w: cw, h: rh, t, s });
-    if (t > today) continue;
-    if (!shown(s)) {
-      if (!blue) {
-        x.strokeStyle = `rgba(${ink},.1)`; x.lineWidth = 1;
-        x.beginPath(); x.moveTo(X + 2, Y + rh / 2); x.lineTo(X + cw - 2, Y + rh / 2); x.stroke();
-      }
-    } else {
-      const area = focusArea || s.top, rgb = blue ? SIL : area ? areaRGB(area) : '142,142,147';
-      const k = 2 + Math.round(s.lv * 1.2), th = (rh - 2) / k, a = blue ? .55 + s.lv * .1 : .5 + s.lv * .12;
-      x.lineCap = 'round';
-      for (let j = 0; j < k; j++) {
-        const y = Y + 1 + th * (j + .5), over = (j + col) % 2 === 0;
-        x.strokeStyle = `rgba(${rgb},${a})`; x.lineWidth = Math.max(1.2, th * .78);
-        x.beginPath(); x.moveTo(X + 1.5, y); x.quadraticCurveTo(X + cw / 2, y + (over ? -1 : 1), X + cw - 1.5, y); x.stroke();
-      }
-      const mark = blue ? '200,220,255' : ink;
-      if (s.knot) { x.fillStyle = `rgba(${mark},.95)`; x.beginPath(); x.arc(X + cw / 2, Y + rh / 2, Math.max(1.4, cw / 7), 0, 6.283); x.fill(); }
-      if (s.sketch) {
-        x.strokeStyle = `rgba(${mark},.9)`; x.lineWidth = 1.1;
-        x.beginPath(); x.moveTo(X + cw * .22, Y + rh * .72); x.lineTo(X + cw * .5, Y + rh * .28); x.lineTo(X + cw * .78, Y + rh * .72); x.stroke();
-      }
-    }
-    if (t === today) { x.strokeStyle = blue ? '#ffffff' : '#0A84FF'; x.lineWidth = 1.5; x.beginPath(); x.roundRect(X + .75, Y + .75, cw - 1.5, rh - 1.5, 3); x.stroke(); }
+    const idx = i + off, X = Math.floor(idx / 7) * (cell + gap), Y = top + (idx % 7) * (cell + gap), s = stats.get(dayKey(t));
+    cells.push({ X, Y, w: cell, h: cell, t, s });
+    const r = Math.max(2, cell / 4);
+    x.beginPath(); x.roundRect(X, Y, cell, cell, r);
+    if (t > today) { x.strokeStyle = empty; x.lineWidth = 1; x.stroke(); continue; }
+    if (shown(s)) { const area = focusArea || s.top; x.fillStyle = `rgba(${area ? areaRGB(area) : '142,142,147'},${.34 + s.lv * .165})`; }
+    else x.fillStyle = empty;
+    x.fill();
+    if (t === today) { x.strokeStyle = '#0A84FF'; x.lineWidth = 2; x.beginPath(); x.roundRect(X - 1, Y - 1, cell + 2, cell + 2, r + 1); x.stroke(); }
   }
   return cells;
 }
@@ -288,211 +259,22 @@ function renderGrid() {
       if (list.length) ctx.openSheet(list[0]);
     });
   }
-  $('calCard').classList.toggle('blue', blueCal());
   const stats = dayStats(), now = new Date(), year = now.getFullYear();
-  gridCells = view === 'year' ? drawTapestry(cv, stats) : drawInkMonth(cv, stats);
-  let count = 0; for (const [k, s] of stats) if (s.notes || s.reps) count++;
+  gridCells = view === 'year' ? drawYear(cv, stats) : drawInkMonth(cv, stats);
+  let count = 0; for (const [, s] of stats) if (s.notes || s.reps) count++;
   $('yrLabel').textContent = view === 'year' ? String(year) : `${MONTHS[now.getMonth()]} ${year}`;
   $('dayCount').textContent = count ? `· ${count} day${count > 1 ? 's' : ''} of real thinking` : '';
+  // The legend doubles as a filter: tap an area to see only its days.
   $('hLegend').innerHTML = '';
   for (const a of areaOrder()) {
-    const b = el('span', 'lg'); const dot = el('i'); dot.style.background = `rgb(${areaRGB(a)})`; b.append(dot, document.createTextNode(a));
+    const b = el('button', 'lg' + (focusArea === a ? ' on' : '')); const dot = el('i'); dot.style.background = `rgb(${areaRGB(a)})`;
+    b.append(dot, document.createTextNode(a));
+    b.onclick = () => { focusArea = focusArea === a ? null : a; renderGrid(); };
     $('hLegend').append(b);
   }
-  if (view === 'year') { const k = el('span', 'lg s2', '• knot: an idea you can explain   ∧ stitch: a day you drew'); $('hLegend').append(k); }
   for (const b of document.querySelectorAll('#hSeg span')) b.classList.toggle('on', b.dataset.v === view);
-  renderGarden();
 }
 
-// ---------- garden: each area is a plant ----------
-let gardenHits = [];
-const gardenStyle = () => ctx.settings().gardenStyle || 'plants';
-function renderGarden() {
-  for (const b of document.querySelectorAll('#gardenSeg span')) b.classList.toggle('on', b.dataset.g === gardenStyle());
-  if (gardenStyle() === 'plan') return renderPlan();
-  const cv = $('garden'); if (!cv) return;
-  const W = Math.max(300, cv.parentElement.clientWidth), H = 220, ground = H - 34;
-  const x = sizeCanvas(cv, W, H), ink = panelInk(), dk = isDarkHome();
-  const byArea = new Map();
-  for (const n of ctx.notes()) {
-    if (n.status !== 'done' || !n.cluster) continue;
-    const a = byArea.get(n.cluster) || { name: n.cluster, notes: [], last: 0 };
-    a.notes.push(n); a.last = Math.max(a.last, n.created, ...(n.reps || []).map(r => r.at)); byArea.set(n.cluster, a);
-  }
-  const areas = areaOrder().map(n => byArea.get(n)).filter(Boolean).slice(0, 12);
-  x.fillStyle = dk ? 'rgba(118,118,128,.16)' : 'rgba(120,100,70,.10)';
-  x.beginPath(); x.roundRect(0, ground, W, H - ground, 10); x.fill();
-  gardenHits = [];
-  $('gardenNote').textContent = areas.length ? '· tap a plant to see its days' : '';
-  if (!areas.length) {
-    x.fillStyle = `rgba(${ink},.5)`; x.font = '14px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'; x.textAlign = 'center';
-    x.fillText('Your garden starts with your first sorted thought.', W / 2, ground / 2 + 10); x.textAlign = 'left';
-    return;
-  }
-  const step = W / areas.length;
-  areas.forEach((a, i) => {
-    const cx = step * (i + .5), rgb = areaRGB(a.name), resting = Date.now() - a.last > 21 * DAY;
-    const fade = resting ? .32 : 1, dim = focusArea && focusArea !== a.name ? .25 : 1;
-    const notes = a.notes.slice(-36), hgt = Math.min(ground - 26, 26 + notes.length * 3.4);
-    let q = 17 + i * 31; const R = () => { q = (q * 16807) % 2147483647; return (q - 1) / 2147483646; };
-    x.globalAlpha = fade * dim;
-    x.strokeStyle = `rgb(${rgb})`; x.lineWidth = 2.6; x.lineCap = 'round';
-    const sway = (R() - .5) * 18;
-    x.beginPath(); x.moveTo(cx, ground); x.bezierCurveTo(cx - 10 + sway, ground - hgt * .4, cx + 10 + sway, ground - hgt * .7, cx + sway * .5, ground - hgt); x.stroke();
-    notes.forEach((n, k) => {
-      const t = (k + 1) / (notes.length + 1), y = ground - hgt * t, side = k % 2 ? 1 : -1;
-      const stemX = cx + sway * t * .6, len = 7 + Math.min(10, (n.text || '').length / 40);
-      const rem = (n.type || 'remember') === 'remember';
-      if (rem && (n.rung || 1) >= 3) {
-        const big = n.rung >= 5 ? 1.4 : 1, fx = stemX + side * len, r0 = 4.2 * big;
-        x.fillStyle = `rgba(${rgb},.95)`;
-        for (let p = 0; p < 5; p++) { const an = p / 5 * 6.283 + R(); x.beginPath(); x.ellipse(fx + Math.cos(an) * r0, y + Math.sin(an) * r0, 3.4 * big, 2 * big, an, 0, 6.283); x.fill(); }
-        x.fillStyle = dk ? '#fffbe8' : '#fff7e0'; x.beginPath(); x.arc(fx, y, 2.2 * big, 0, 6.283); x.fill();
-      } else {
-        x.fillStyle = `rgba(${rgb},${rem ? .7 : .45})`;
-        x.beginPath(); x.ellipse(stemX + side * len * .55, y, len * .62, 3.2, side * .5, 0, 6.283); x.fill();
-      }
-    });
-    x.globalAlpha = dim;
-    x.fillStyle = `rgba(${ink},${resting ? .45 : .75})`; x.font = '12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'; x.textAlign = 'center';
-    x.fillText(a.name + (resting ? ' · resting' : ''), cx, ground + 21); x.textAlign = 'left';
-    x.globalAlpha = 1;
-    gardenHits.push({ x0: cx - step / 2, x1: cx + step / 2, name: a.name });
-  });
-}
-
-// ---------- garden as a planting plan (after hand-drawn garden plans) ----------
-// Each area is a bed seen from above; each note is a colored-pencil plant symbol:
-// rings for Remember notes (one ring per rung), hatched circles for thoughts, crosses for to-dos.
-const hashSeed = str => { let h = 2166136261; for (const c of str) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) % 2147483646 + 1; };
-const rng = seed => () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
-const HAND = '"Caveat", "Bradley Hand", "Segoe Print", cursive';
-
-// The whole sheet is planted. Curving paths cut it into beds; each area is a loose drift
-// of fine colored-pencil marks that bleeds into its neighbours, as in hand-drawn planting plans.
-function renderPlan() {
-  const cv = $('garden'); if (!cv) return;
-  const byArea = new Map();
-  for (const n of ctx.notes()) {
-    if (n.status !== 'done' || !n.cluster) continue;
-    const a = byArea.get(n.cluster) || { name: n.cluster, notes: [], last: 0 };
-    a.notes.push(n); a.last = Math.max(a.last, n.created, ...(n.reps || []).map(r => r.at)); byArea.set(n.cluster, a);
-  }
-  const areas = areaOrder().map(n => byArea.get(n)).filter(Boolean).slice(0, 12);
-  const W = Math.max(300, cv.parentElement.clientWidth), H = Math.round(Math.max(260, Math.min(380, W * .5)));
-  const x = sizeCanvas(cv, W, H), d = devicePixelRatio || 1, ink = '52,44,34';
-  x.fillStyle = '#f6f1e6'; x.beginPath(); x.roundRect(0, 0, W, H, 12); x.fill();
-  const grain = rng(3);
-  for (let i = 0; i < W * H / 220; i++) { x.fillStyle = `rgba(120,100,70,${grain() * .045})`; x.fillRect(grain() * W, grain() * H, 1, 1); }
-  gardenHits = [];
-  $('gardenNote').textContent = areas.length ? '· tap a patch to see its days' : '';
-
-  // Planting area: an irregular, lobed outline inset from the sheet.
-  const m = 16, edge = new Path2D(), er = rng(11), pts = [];
-  for (let i = 0; i < 12; i++) {
-    const an = i / 12 * 6.283, k = .84 + er() * .16, rx = (W / 2 - m) * k, ry = (H / 2 - m) * k;
-    const sq = v => Math.sign(v) * Math.pow(Math.abs(v), .7);
-    pts.push([W / 2 + sq(Math.cos(an)) * rx, H / 2 + sq(Math.sin(an)) * ry]);
-  }
-  pts.forEach((pt, i) => { const nx = pts[(i + 1) % pts.length], mid = [(pt[0] + nx[0]) / 2, (pt[1] + nx[1]) / 2]; i ? edge.quadraticCurveTo(pt[0], pt[1], mid[0], mid[1]) : edge.moveTo(mid[0], mid[1]); });
-  edge.closePath();
-  const paths = [new Path2D(), new Path2D()];
-  paths[0].moveTo(-10, H * .64); paths[0].bezierCurveTo(W * .3, H * .4, W * .62, H * .84, W + 10, H * .52);
-  paths[1].moveTo(W * .6, -10); paths[1].bezierCurveTo(W * .52, H * .35, W * .74, H * .6, W * .66, H + 10);
-  const PW = Math.max(11, W / 64);
-  const onPath = (px, py) => { x.lineWidth = PW + 5; return paths.some(p => x.isPointInStroke(p, px * d, py * d)); };
-  const inBed = (px, py) => x.isPointInPath(edge, px * d, py * d) && !onPath(px, py);
-
-  if (!areas.length) {
-    x.strokeStyle = `rgba(${ink},.5)`; x.lineWidth = 1; x.stroke(edge);
-    x.font = `500 20px ${HAND}`; x.fillStyle = `rgba(${ink},.55)`; x.textAlign = 'center';
-    x.fillText('your first patch appears with your first sorted thought', W / 2, H / 2 + 6); x.textAlign = 'left';
-    return;
-  }
-
-  // Each area owns a patch sized by how much you've written there (weighted, with wavy borders),
-  // and the marks in it follow that area's real mix of reps, thoughts and to-dos.
-  const info = areas.map((a, i) => {
-    const r0 = rng(hashSeed(a.name)), k = (i + .5) / areas.length, an = i * 2.39996 + r0() * .5, rad = Math.sqrt(k) * .42;
-    const notes = a.notes.slice(-80);
-    return {
-      a, cx: W / 2 + Math.cos(an) * rad * (W - 2 * m), cy: H / 2 + Math.sin(an) * rad * (H - 2 * m),
-      w: Math.sqrt(Math.max(1, a.notes.length)), notes, col: areaRGB(a.name),
-      resting: Date.now() - a.last > 21 * DAY, dim: focusArea && focusArea !== a.name ? .2 : 1,
-      phase: r0() * 6.283, sx: 0, sy: 0, cnt: 0,
-    };
-  });
-  const S = Math.max(8, Math.min(11, W / 70)), jr = rng(7);
-  let idx = 0;
-  for (let gy = m; gy < H - m; gy += S * .9) {
-    for (let gx = m + ((gy / S) % 2) * S / 2; gx < W - m; gx += S) {
-      idx++;
-      const px = gx + (jr() - .5) * S * .7, py = gy + (jr() - .5) * S * .7;
-      if (!inBed(px, py)) continue;
-      let best = null, bd = Infinity;
-      for (const t of info) {
-        const wob = Math.sin(px * .045 + t.phase) * 14 + Math.sin(py * .06 + t.phase * 2) * 12 + Math.sin((px - py) * .03 + t.phase) * 10;
-        const dd = (Math.hypot(px - t.cx, py - t.cy) + wob) / t.w;
-        if (dd < bd) { bd = dd; best = t; }
-      }
-      const t = best; t.sx += px; t.sy += py; t.cnt++;
-      const r = rng(idx * 7919 + 13), n = t.notes[Math.floor(r() * t.notes.length)];
-      const type = n.type || 'remember', rung = Math.min(5, n.rung || 1);
-      const sz = type === 'remember' ? 1.8 + rung * .75 : type === 'thought' ? 2.2 + r() * 1.6 : 1.9;
-      const al = (t.resting ? .32 : .8) * t.dim, col = t.col;
-      x.lineCap = 'round'; x.lineWidth = .8;
-      const pencil = (draw, k = 2, jit = .6) => { for (let j = 0; j < k; j++) { x.save(); x.translate((r() - .5) * jit, (r() - .5) * jit); x.strokeStyle = `rgba(${col},${al})`; draw(); x.restore(); } };
-      if (type === 'remember') {
-        for (let ring = 0; ring < Math.min(3, rung); ring++) { const rad = sz * (1 - ring * .32), rot = r() * 3; pencil(() => { x.beginPath(); x.ellipse(px, py, rad, rad * .88, rot, 0, 6.283); x.stroke(); }); }
-        if (rung >= 4) { x.fillStyle = `rgba(${col},${al})`; x.beginPath(); x.arc(px, py, 1, 0, 6.283); x.fill(); }
-      } else if (type === 'thought') {
-        x.fillStyle = `rgba(${col},${al * .4})`; x.beginPath(); x.ellipse(px, py, sz, sz * .85, r() * 3, 0, 6.283); x.fill();
-        pencil(() => { x.beginPath(); x.ellipse(px, py, sz, sz * .85, 0, 0, 6.283); x.stroke(); }, 1, .5);
-      } else {
-        pencil(() => { x.beginPath(); x.moveTo(px - sz, py - sz); x.lineTo(px + sz, py + sz); x.moveTo(px + sz, py - sz); x.lineTo(px - sz, py + sz); x.stroke(); }, 1, .4);
-      }
-    }
-  }
-  for (const t of info) if (t.cnt) gardenHits.push({ cx: t.sx / t.cnt, cy: t.sy / t.cnt, r: Math.sqrt(t.cnt) * S * .7, name: t.a.name, col: t.col, resting: t.resting, dim: t.dim });
-
-  // Ink: the planting edge and both edges of each path, drawn lightly twice like a pen sketch.
-  const rr = rng(21);
-  for (let k = 0; k < 2; k++) {
-    x.save(); x.translate((rr() - .5) * 1, (rr() - .5) * 1);
-    x.strokeStyle = `rgba(${ink},.55)`; x.lineWidth = .9; x.stroke(edge);
-    for (const p of paths) {
-      x.save(); x.clip(edge);
-      x.lineWidth = PW + 1.8; x.strokeStyle = `rgba(${ink},.5)`; x.stroke(p);
-      x.lineWidth = PW; x.strokeStyle = '#f6f1e6'; x.stroke(p);
-      x.restore();
-    }
-    x.restore();
-  }
-  // Gravel: a few dots along the paths.
-  x.save(); x.clip(edge); x.fillStyle = `rgba(${ink},.18)`;
-  const gr = rng(5);
-  for (let i = 0; i < 220; i++) { const px = gr() * W, py = gr() * H; x.lineWidth = PW - 4; if (paths.some(p => x.isPointInStroke(p, px * d, py * d))) { x.beginPath(); x.arc(px, py, .7, 0, 6.283); x.fill(); } }
-  x.restore();
-
-  // Handwritten labels on a scrap of paper at the heart of each patch, nudged apart.
-  x.font = `700 16px ${HAND}`;
-  const boxes = [];
-  for (const h of gardenHits.sort((p, q) => q.r - p.r)) {
-    const label = h.name + (h.resting ? ' (resting)' : ''), tw = x.measureText(label).width + 10, th = 18;
-    let lx = Math.min(W - tw - 6, Math.max(6, h.cx - tw / 2)), ly = Math.min(H - 26, Math.max(6, h.cy - th / 2));
-    for (let k = 0; k < 12 && boxes.some(b => lx < b[0] + b[2] && lx + tw > b[0] && ly < b[1] + b[3] && ly + th > b[1]); k++) ly += (k % 2 ? -1 : 1) * (k + 1) * 10;
-    boxes.push([lx, ly, tw, th]);
-    x.globalAlpha = h.dim;
-    x.fillStyle = 'rgba(246,241,230,.88)'; x.beginPath(); x.roundRect(lx, ly, tw, th, 5); x.fill();
-    x.fillStyle = `rgba(${h.col},${h.resting ? .55 : 1})`; x.fillText(label, lx + 5, ly + 14);
-    x.globalAlpha = 1;
-  }
-  x.font = `600 18px ${HAND}`; x.fillStyle = `rgba(${ink},.75)`;
-  const now = new Date();
-  x.fillText(`planting plan · ${MONTHS[now.getMonth()]} ${now.getFullYear()}`, 14, H - 10);
-}
-
-// ---------- threads in development ----------
 function when(t) {
   const days = Math.round((startOfDay(t) - startOfDay(Date.now())) / DAY);
   if (days === 0) return 'today';
@@ -501,65 +283,9 @@ function when(t) {
   return days > 0 ? `in ${days} days` : `${-days} days ago`;
 }
 
-function ring(rgb, f) {
-  const R = 11, C = 2 * Math.PI * R;
-  return `<svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="${R}" fill="none" stroke="rgba(${rgb},.25)" stroke-width="4"/><circle cx="15" cy="15" r="${R}" fill="none" stroke="rgb(${rgb})" stroke-width="4" stroke-linecap="round" stroke-dasharray="${(C * Math.max(.04, f)).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 15 15)"/></svg>`;
-}
-
-function renderThreads() {
-  const box = $('hThreads'); box.innerHTML = '';
-  const byArea = new Map();
-  for (const n of ctx.notes()) {
-    if (n.status !== 'done' || !n.cluster) continue;
-    const a = byArea.get(n.cluster) || { name: n.cluster, notes: [], last: 0 };
-    a.notes.push(n); a.last = Math.max(a.last, n.created, ...(n.reps || []).map(r => r.at)); byArea.set(n.cluster, a);
-  }
-  const areas = [...byArea.values()].sort((a, b) => b.last - a.last).slice(0, 6);
-  if (!areas.length) {
-    box.append(el('p', 's2 empty', 'Your areas show up here as your thoughts gather. Write a few and Loom will sort them.'));
-    return;
-  }
-  for (const a of areas) {
-    const rgb = areaRGB(a.name);
-    const rem = a.notes.filter(isRemember);
-    const avg = rem.length ? rem.reduce((t, n) => t + (n.rung || 1), 0) / rem.length : 0;
-    const next = rem.reduce((m, n) => (n.due || Infinity) < (m?.due || Infinity) ? n : m, null);
-    const row = el('button', 'th-row' + (focusArea === a.name ? ' on' : ''));
-    row.innerHTML = ring(rgb, avg / 5);
-    const mid = el('span', 'th-mid');
-    mid.append(el('span', 'th-name', a.name));
-    let status = rem.length ? 'Nothing due' : 'No reps here', late = false;
-    if (next?.due) {
-      const r = RUNGS[(next.rung || 1) - 1];
-      late = next.due <= Date.now();
-      status = late ? (startOfDay(next.due) < startOfDay(Date.now()) ? `${r} overdue ${when(next.due).replace(' ago', '')}` : `${r} due now`) : `${r} due ${when(next.due)}`;
-    }
-    const st = el('span', late ? 'th-st late' : 'th-st s2', status);
-    const meta = el('span', 'th-meta s2', ` · ${a.notes.length} thought${a.notes.length > 1 ? 's' : ''}`);
-    const line = el('span', 'th-line'); line.append(st, meta);
-    mid.append(line);
-    row.append(mid);
-    const open = el('span', 'th-open s2'); open.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
-    open.title = 'Open in the web';
-    open.onclick = e => { e.stopPropagation(); ctx.showWeb(a.name); };
-    row.append(open);
-    row.onclick = () => { focusArea = focusArea === a.name ? null : a.name; renderGrid(); renderThreads(); };
-    box.append(row);
-  }
-}
-
 // ---------- reps ----------
 const isRemember = n => n.status === 'done' && (n.type || 'remember') === 'remember';
 const due = () => ctx.notes().filter(n => isRemember(n) && (n.due || Infinity) <= Date.now()).sort((a, b) => a.due - b.due);
-
-function renderRepsCard() {
-  const d = due().length, any = ctx.notes().some(isRemember);
-  $('repCount').textContent = d ? `${d} waiting` : 'All caught up';
-  $('repTime').textContent = d ? ` · about ${Math.max(2, d * 2)} min` : '';
-  $('repStart').textContent = d ? 'Start reps' : 'Practice early';
-  $('repStart').hidden = !d && !any;
-  $('tbReps').dataset.badge = d ? String(d) : '';
-}
 
 let session = null;
 function startReps() {
@@ -719,53 +445,6 @@ function todoItems() {
   return items.filter(i => !i.done || (i.at && i.at >= today)).sort((a, b) => (a.done - b.done) || (a.n.created - b.n.created));
 }
 
-function renderTodos() {
-  const box = $('todoBody'); box.innerHTML = '';
-  const items = todoItems();
-  if (!items.length) { box.append(el('p', 's2 empty', 'Clear actions from your notes land here.')); return; }
-  for (const it of items.slice(0, 8)) {
-    const row = el('div', 'hard-row todo-row');
-    const ck = el('button', 'ck' + (it.done ? ' on' : '')); ck.setAttribute('aria-label', it.done ? 'Mark not done' : 'Mark done');
-    ck.innerHTML = it.done ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>' : '';
-    ck.onclick = async () => {
-      it.set(!it.done);
-      try { await ctx.db.putNote(it.n); } catch (e) { ctx.toast(`couldn't save · ${ctx.saveError(e)}`); }
-      renderTodos();
-    };
-    const t = el('span', 'hard-text' + (it.done ? ' done' : ''), it.text);
-    t.onclick = () => ctx.openSheet(it.n);
-    row.append(ck, t); box.append(row);
-  }
-  if (items.length > 8) box.append(el('p', 's2 more', `${items.length - 8} more`));
-}
-
-// ---------- gap in your thinking ----------
-async function renderGap() {
-  const g = await ctx.db.get('gap').catch(() => null);
-  const box = $('gapBody'); box.innerHTML = '';
-  const enough = ctx.notes().filter(n => n.status === 'done').length >= 3;
-  if (g?.question) {
-    box.append(el('p', 'gap-q', g.question));
-    const src = el('button', 'gap-src s2', `${g.about || 'From your notes'} · ${new Date(g.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`);
-    const first = ctx.notes().find(n => n.id === g.ids?.[0]);
-    if (first) src.onclick = () => ctx.openSheet(first);
-    box.append(src);
-  } else {
-    box.append(el('p', 'gap-q s2', enough ? 'Loom can read across your notes and ask about something you keep circling.' : 'Once you have a few thoughts, Loom will look across them for a gap.'));
-  }
-  $('gapFind').hidden = !enough;
-  $('gapFind').textContent = g?.question ? 'Find another' : 'Find a gap';
-}
-
-async function runGap() {
-  const b = $('gapFind'); b.disabled = true; b.textContent = 'Looking…';
-  try {
-    const out = await findGap(ctx.apiKey(), ctx.notes());
-    if (out.question) await ctx.db.set('gap', { ...out, at: Date.now() });
-  } catch (e) { ctx.toast(repErrorCopy(e).toLowerCase()); }
-  b.disabled = false; renderGap();
-}
-
 // ---------- today's hard thing ----------
 async function renderHard() {
   const h = await ctx.db.get('hard').catch(() => null);
@@ -788,24 +467,287 @@ async function renderHard() {
   }
 }
 
-// ---------- quick thought ----------
-function renderSource() {
-  const src = ctx.settings().source || '';
-  $('srcChip').hidden = !src;
-  $('srcName').textContent = src;
-  $('srcAdd').hidden = !!src;
+// ---------- library: what you're reading, watching and working on ----------
+const KIND_RGB = { Reading: '48,209,88', Watching: '255,159,10', Listening: '64,200,224', 'Working on': '94,92,230' };
+let library = [];
+
+function kindFor(host) {
+  if (/youtu|vimeo|twitch|netflix|tiktok/.test(host)) return 'Watching';
+  if (/spotify|podcast|soundcloud|overcast|pocketcasts/.test(host)) return 'Listening';
+  if (/github|figma|notion|docs\.google|linear|replit|codepen/.test(host)) return 'Working on';
+  return 'Reading';
 }
 
-function autosize(t) { t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight) + 'px'; }
+function titleFrom(url, host) {
+  try {
+    const u = new URL(url);
+    if (/youtu/.test(host)) return 'YouTube video';
+    // Walk back through the path for the first part that reads like words (skipping ids and dates).
+    const segs = u.pathname.split('/').filter(Boolean).reverse();
+    for (let seg of segs) {
+      seg = decodeURIComponent(seg).replace(/\.(html?|php|aspx?|pdf)$/i, '').replace(/[-_+]+/g, ' ').replace(/\b[0-9a-f]{8,}\b/gi, '').replace(/\b\d+\b/g, '').trim();
+      if (seg.length >= 4 && /[a-z]{3}/i.test(seg) && seg.includes(' ')) return seg.charAt(0).toUpperCase() + seg.slice(1);
+    }
+    const last = (segs[0] || '').replace(/\.(html?|php|aspx?|pdf)$/i, '');
+    if (/^[a-z]{3,}$/i.test(last) && !/^(index|watch|home|article|post|p)$/i.test(last)) return last.charAt(0).toUpperCase() + last.slice(1);
+    return host;
+  } catch { return host; }
+}
 
-async function keepThought() {
-  const t = $('qt'), v = t.value.trim();
-  if (!v) { $('qtErr').textContent = 'Write something first.'; return; }
+async function loadLibrary() {
+  const v = await ctx.db.get('library').catch(() => null);
+  library = Array.isArray(v?.items) ? v.items : [];
+  // Bring over the source set the old way, so nothing is lost.
+  const legacy = ctx.settings().source;
+  if (legacy && !library.some(i => i.title === legacy)) {
+    library.unshift({ id: 'l' + Date.now().toString(36), url: '', host: '', title: legacy, kind: 'Reading', added: Date.now() });
+    await saveLibrary();
+  }
+}
+async function saveLibrary() { await ctx.db.set('library', { items: library }); }
+
+const notesFor = item => ctx.notes().filter(n => (n.sourceId && n.sourceId === item.id) || (!n.sourceId && n.source && n.source === item.title));
+
+function bestLine(list) {
+  const n = list.filter(m => (m.text || '').trim() && !/^\s*\[/.test(m.text)).sort((a, b) => b.created - a.created)[0];
+  if (!n) return '';
+  const first = n.text.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0];
+  return first.length > 140 ? first.slice(0, 137) + '…' : first;
+}
+
+async function addToLibrary(raw) {
+  const v = raw.trim(); if (!v) return false;
+  let item;
+  if (/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(v) && !/\s/.test(v)) {
+    const url = /^https?:\/\//i.test(v) ? v : 'https://' + v;
+    const host = (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } })();
+    item = { id: 'l' + Date.now().toString(36), url, host, title: titleFrom(url, host), kind: kindFor(host), added: Date.now() };
+  } else {
+    item = { id: 'l' + Date.now().toString(36), url: '', host: '', title: v, kind: 'Reading', added: Date.now() };
+  }
+  library.unshift(item);
+  await saveLibrary();
+  await setCurrent(item);
+  renderLibrary();
+  return item;
+}
+
+async function setCurrent(item) {
+  await ctx.saveSettings(item ? { source: item.title, sourceId: item.id } : { source: '', sourceId: '' });
+  renderWriteLabel(); renderLibrary();
+}
+
+function renderLibrary() {
+  const box = $('libGrid'); if (!box) return;
+  box.innerHTML = '';
+  const cur = ctx.settings().sourceId;
+  const items = library.filter(i => !i.done).concat(library.filter(i => i.done));
+  if (!items.length) {
+    box.append(el('p', 's2 empty', 'Paste a link to an article, video or project, or type the name of a book. It lands here as a card, and everything you write while it is selected is tied to it.'));
+    return;
+  }
+  for (const it of items) {
+    const list = notesFor(it), rgb = KIND_RGB[it.kind] || KIND_RGB.Reading;
+    const c = el('div', 'lib-card' + (it.id === cur ? ' on' : '') + (it.done ? ' done' : ''));
+    const top = el('div', 'lib-top');
+    const kind = el('span', 'lib-kind', it.done ? 'Finished' : it.kind); kind.style.color = `rgb(${rgb})`;
+    top.append(kind);
+    if (list.length) top.append(el('span', 'lib-count', String(list.length)));
+    c.append(top);
+    const title = el('p', 'lib-title', it.title);
+    title.title = 'Tap to rename';
+    title.onclick = e => {
+      e.stopPropagation();
+      const inp = el('input', 'lib-rename'); inp.value = it.title;
+      title.replaceWith(inp); inp.focus(); inp.select();
+      const done = async () => { const v = inp.value.trim(); if (v && v !== it.title) { const old = it.title; it.title = v; await saveLibrary(); if (ctx.settings().sourceId === it.id || ctx.settings().source === old) await ctx.saveSettings({ source: v }); } renderLibrary(); renderWriteLabel(); };
+      inp.onblur = done; inp.onkeydown = ev => { if (ev.key === 'Enter') inp.blur(); if (ev.key === 'Escape') { inp.value = it.title; inp.blur(); } };
+    };
+    c.append(title);
+    const line = bestLine(list);
+    if (line) c.append(el('p', 'lib-quote', `“${line}”`));
+    const foot = el('div', 'lib-foot');
+    foot.append(el('span', 'lib-host s2', it.host || (list.length ? `${list.length} note${list.length > 1 ? 's' : ''}` : 'added ' + new Date(it.added).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))));
+    const acts = el('span', 'lib-acts');
+    if (it.url && /^https:\/\//i.test(it.url)) { const a = el('a', 'lib-act', '↗'); a.href = it.url; a.target = '_blank'; a.rel = 'noopener'; a.title = 'Open the link'; a.onclick = e => e.stopPropagation(); acts.append(a); }
+    const fin = el('button', 'lib-act', it.done ? '↺' : '✓'); fin.title = it.done ? 'Back to active' : 'Mark finished';
+    fin.onclick = async e => { e.stopPropagation(); it.done = !it.done; if (it.done && cur === it.id) await setCurrent(null); await saveLibrary(); renderLibrary(); renderAgenda(); };
+    acts.append(fin);
+    foot.append(acts); c.append(foot);
+    c.onclick = async () => { await setCurrent(it.id === ctx.settings().sourceId ? null : it); if (ctx.settings().sourceId) focusWriteCard(); };
+    box.append(c);
+  }
+}
+
+// ---------- the write card: Pencil or keyboard, right on Today ----------
+let card = null, cardMode = 'pen';
+function cardHeight() { return Math.max(200, Math.min(640, parseInt($('wcInk').style.height) || 200)); }
+
+function renderWriteLabel() {
+  const s = ctx.settings(), dive = ctx.currentDive?.();
+  const lbl = $('wcLabel'), clr = $('wcClear');
+  if (dive) { lbl.textContent = `Exploring · ${dive.text}`; clr.hidden = false; clr.onclick = () => { ctx.setDive(null); renderWriteLabel(); }; }
+  else if (s.source) {
+    const it = library.find(i => i.id === s.sourceId);
+    lbl.textContent = `${it?.kind || 'Reading'} · ${s.source}`; clr.hidden = false; clr.onclick = () => setCurrent(null);
+  } else { lbl.textContent = 'Writing freely'; clr.hidden = true; }
+}
+
+function setCardMode(m) {
+  cardMode = m;
+  $('writeCard').classList.toggle('typing', m === 'type');
+  $('qt').hidden = m !== 'type';
+  $('wcInk').hidden = m === 'type';
+  $('cardPens').hidden = m === 'type';
+  $('wcUndo').hidden = m === 'type';
+  for (const b of document.querySelectorAll('#wcMode [data-m]')) b.classList.toggle('on', b.dataset.m === m);
+  if (m === 'pen') requestAnimationFrame(() => card.resize());
+  updateCardHint();
+}
+
+function updateCardHint() {
+  const empty = cardMode === 'type' ? !$('qt').value.trim() : !card.hasInk;
+  $('wcHint').hidden = !(cardMode === 'pen' && !card.hasInk);
+  $('wcKeep').classList.toggle('dim', empty);
+}
+
+function focusWriteCard() {
+  $('writeCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (cardMode === 'type') setTimeout(() => $('qt').focus({ preventScroll: true }), 350);
+  $('writeCard').animate([{ boxShadow: '0 0 0 0 rgba(10,132,255,.0)' }, { boxShadow: '0 0 0 4px rgba(10,132,255,.45)' }, { boxShadow: '0 0 0 0 rgba(10,132,255,0)' }], { duration: 900 });
+}
+
+function autosize(t) { t.style.height = 'auto'; t.style.height = Math.max(120, Math.min(420, t.scrollHeight)) + 'px'; }
+
+async function keepCard() {
   $('qtErr').textContent = '';
-  try { await ctx.addTextNote(v); }
-  catch (e) { console.error(e); $('qtErr').textContent = `Couldn't save: ${ctx.saveError(e)}. Your text is still here.`; return; }
-  t.value = ''; autosize(t);
-  refresh();
+  try {
+    if (cardMode === 'type') {
+      const v = $('qt').value.trim();
+      if (!v) { $('qtErr').textContent = 'Write something first.'; return; }
+      await ctx.addTextNote(v);
+      $('qt').value = ''; autosize($('qt'));
+    } else {
+      if (!card.hasInk) { $('qtErr').textContent = 'Write or draw something first.'; return; }
+      await ctx.addInkNote(card.strokes);
+      card.take(); $('wcInk').style.height = '200px'; card.resize();
+    }
+  } catch (e) { console.error(e); $('qtErr').textContent = `Couldn't save: ${ctx.saveError(e)}. Your work is still here.`; return; }
+  renderWriteLabel(); updateCardHint(); refresh();
+}
+
+function initWriteCard() {
+  card = new ctx.InkSurface($('wcInk'), {
+    inkColor: () => '#1d1b18', // the card is always paper
+    fingerDraw: () => !!ctx.settings().fingerDraw,
+    scrollable: true,
+    onChange: () => updateCardHint(),
+    onStart: () => { $('wcHint').hidden = true; },
+    onGrow: () => { const h = cardHeight(); if (h < 640) { $('wcInk').style.height = (h + 140) + 'px'; card.resize(); } },
+  });
+  ctx.bindPens($('cardPens'), card);
+  for (const b of document.querySelectorAll('#wcMode [data-m]')) b.onclick = () => { setCardMode(b.dataset.m); if (b.dataset.m === 'type') $('qt').focus(); ctx.saveSettings({ writeMode: b.dataset.m }); };
+  $('wcUndo').onclick = () => card.undo();
+  $('wcKeep').onclick = keepCard;
+  $('wcExpand').onclick = () => {
+    if (cardMode === 'type') { const v = $('qt').value; $('qt').value = ''; ctx.openWriteText(v); }
+    else { const s = card.take(); ctx.openWriteWith(s); }
+  };
+  $('wcLink').onclick = () => { $('libUrl').focus(); $('libUrl').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+  const qt = $('qt');
+  qt.oninput = () => { $('qtErr').textContent = ''; autosize(qt); updateCardHint(); };
+  qt.onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey && innerWidth > 900)) { e.preventDefault(); keepCard(); } };
+  const pref = ctx.settings().writeMode || (matchMedia('(hover: hover) and (pointer: fine)').matches ? 'type' : 'pen');
+  setCardMode(pref);
+  $('libForm').onsubmit = async e => {
+    e.preventDefault();
+    const v = $('libUrl').value.trim();
+    if (!v) { $('libErr').textContent = 'Paste a link or type a name first.'; return; }
+    $('libErr').textContent = '';
+    const it = await addToLibrary(v); $('libUrl').value = '';
+    ctx.toast(`added · writing about ${it.title}`);
+  };
+  $('libUrl').oninput = () => { $('libErr').textContent = ''; };
+}
+
+// ---------- agenda: your thinking, sorted ----------
+let agTab = 'review';
+
+function diveItems() {
+  const items = [];
+  for (const n of ctx.notes()) (n.questions || []).forEach((q, idx) => { if (!q.done) items.push({ kind: 'Your question', text: q.text, sub: `${new Date(n.created).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}${n.source ? ' · ' + n.source : ''}`, n, idx, at: n.created }); });
+  items.sort((a, b) => b.at - a.at);
+  for (const it of library) {
+    if (it.done) continue;
+    const list = notesFor(it); if (!list.length) continue;
+    const last = Math.max(...list.map(n => n.created));
+    if (Date.now() - last > 14 * DAY) items.push({ kind: 'Unfinished', text: `${it.title}: you stopped after ${list.length} note${list.length > 1 ? 's' : ''}`, sub: `last note ${when(last)}`, item: it, at: last });
+  }
+  return items;
+}
+
+async function renderAgenda() {
+  const box = $('agBody'), foot = $('agFoot'), sub = $('agSub'); if (!box) return;
+  box.innerHTML = ''; foot.innerHTML = '';
+  const dueList = due(), dives = diveItems(), todos = todoItems().filter(t => !t.done);
+  const counts = { review: dueList.length, dive: dives.length, todo: todos.length };
+  for (const b of document.querySelectorAll('#agSeg [data-a]')) {
+    b.classList.toggle('on', b.dataset.a === agTab);
+    b.dataset.count = counts[b.dataset.a] ? String(counts[b.dataset.a]) : '';
+  }
+  $('tbReps').dataset.badge = dueList.length ? String(dueList.length) : '';
+  const row = (tag, text, small, onOpen, onTick) => {
+    const r = el('div', 'ag-row');
+    const ck = el('button', 'ck'); ck.setAttribute('aria-label', 'Mark done');
+    if (onTick) ck.onclick = async e => { e.stopPropagation(); ck.classList.add('on'); r.classList.add('gone'); await onTick(); setTimeout(renderAgenda, 250); };
+    else ck.hidden = true;
+    const mid = el('div', 'ag-mid');
+    if (tag) mid.append(el('span', 'ag-tag', tag));
+    mid.append(el('span', 'ag-text', text));
+    if (small) mid.append(el('span', 'ag-sub s2', small));
+    r.append(ck, mid);
+    if (onOpen) { r.classList.add('tap'); mid.onclick = onOpen; }
+    box.append(r);
+  };
+  if (agTab === 'review') {
+    sub.textContent = dueList.length ? 'Due now, from your Remember notes' : '';
+    if (!dueList.length) box.append(el('p', 's2 empty', 'Nothing due. Notes from what you read, watch or learn become reviews here, spaced out so they stick.'));
+    for (const n of dueList.slice(0, 6)) row(RUNGS[(n.rung || 1) - 1], (n.text || 'A handwritten note').replace(/\s+/g, ' ').slice(0, 110), `${n.cluster || ''}${n.source ? ' · ' + n.source : ''}`, () => ctx.openSheet(n));
+    const st = el('button', 'btn-blue wide', dueList.length ? `Start reps · about ${Math.max(2, dueList.length * 2)} min` : 'Practice early');
+    st.onclick = startReps; if (dueList.length || ctx.notes().some(isRemember)) foot.append(st);
+  } else if (agTab === 'dive') {
+    sub.textContent = dives.length ? 'Questions you raised, and threads you left hanging. Tap one to explore it.' : '';
+    const g = await ctx.db.get('gap').catch(() => null);
+    if (g?.question && !g.done) row('A gap', g.question, g.about || 'from across your notes', () => explore({ text: g.question, noteId: g.ids?.[0] || null, idx: -1 }), async () => { await ctx.db.set('gap', { ...g, done: true }); });
+    if (!dives.length && !(g?.question && !g.done)) box.append(el('p', 's2 empty', 'When you ask a question in a note, it lands here so it doesn\'t get lost.'));
+    for (const d of dives.slice(0, 8)) {
+      if (d.n) row(d.kind, d.text, d.sub, () => explore({ text: d.text, noteId: d.n.id, idx: d.idx }), async () => { d.n.questions[d.idx].done = true; d.n.questions[d.idx].doneAt = Date.now(); await ctx.db.putNote(d.n); });
+      else row(d.kind, d.text, d.sub, async () => { await setCurrent(d.item); focusWriteCard(); }, async () => { d.item.done = true; await saveLibrary(); renderLibrary(); });
+    }
+    if (ctx.notes().filter(n => n.status === 'done').length >= 3) {
+      const b = el('button', 'btn-quiet', 'Look for a gap in my thinking');
+      b.onclick = async () => {
+        b.disabled = true; b.textContent = 'Looking across your notes…';
+        try { const out = await findGap(ctx.apiKey(), ctx.notes()); if (out.question) await ctx.db.set('gap', { ...out, at: Date.now() }); }
+        catch (e) { ctx.toast(repErrorCopy(e).toLowerCase()); }
+        renderAgenda();
+      };
+      foot.append(b);
+    }
+  } else {
+    const items = todoItems();
+    sub.textContent = items.length ? 'Actions pulled from your notes' : '';
+    if (!items.length) box.append(el('p', 's2 empty', 'Clear actions from your notes land here.'));
+    for (const it of items.slice(0, 10)) {
+      row('', it.text, it.n.source || it.n.cluster || '', () => ctx.openSheet(it.n), async () => { it.set(true); await ctx.db.putNote(it.n); });
+      if (it.done) box.lastChild.classList.add('done');
+    }
+  }
+}
+
+function explore(d) {
+  ctx.setDive(d.noteId ? d : { ...d, noteId: null });
+  renderWriteLabel(); focusWriteCard();
 }
 
 // ---------- settings bits that live here ----------
@@ -813,7 +755,6 @@ function syncSettingsUI() {
   const s = ctx.settings();
   for (const b of document.querySelectorAll('[data-wall]')) b.classList.toggle('on', b.dataset.wall === (s.wallpaper || 'bloom'));
   for (const b of document.querySelectorAll('[data-look]')) b.classList.toggle('on', b.dataset.look === (s.appearance || 'auto'));
-  for (const b of document.querySelectorAll('[data-cal]')) b.classList.toggle('on', b.dataset.cal === (s.calStyle || 'blue'));
 }
 
 // ---------- public ----------
@@ -821,45 +762,23 @@ export function refresh() {
   if (!ctx) return;
   const d = new Date();
   $('hDate').textContent = d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
-  renderGrid(); renderThreads(); renderRepsCard(); renderSource(); renderTodos();
+  renderGrid(); renderLibrary(); renderAgenda(); renderWriteLabel(); if (card) updateCardHint();
 }
 
-export function refreshPanels() { if (ctx) { renderGap(); renderHard(); } }
+export function refreshPanels() { if (ctx) { loadLibrary().then(() => { renderLibrary(); renderAgenda(); }); renderHard(); } }
 export async function reloadWall() { if (!ctx) return; if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage(); paintWall(); syncSettingsUI(); renderGrid(); }
 
-export function onResize() { if (ctx) { paintWall(); renderGrid(); } }
-export function onTheme() { if (ctx) { miniCache.clear(); paintWall(); renderGrid(); renderThreads(); } }
+export function onResize() { if (ctx) { paintWall(); renderGrid(); card?.resize(); } }
+export function onTheme() { if (ctx) { miniCache.clear(); paintWall(); renderGrid(); card?.redraw(); } }
 
 export async function initHome(c) {
   ctx = c;
   for (const b of document.querySelectorAll('#hSeg span')) b.onclick = () => { view = b.dataset.v; renderGrid(); };
-  $('garden').addEventListener('click', e => {
-    const r = $('garden').getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
-    const gx = $('garden').getContext('2d'), d = devicePixelRatio || 1;
-    const hit = gardenStyle() === 'plan'
-      ? gardenHits.map(h => ({ h, dd: Math.hypot(h.cx - px, h.cy - py) / h.r })).filter(o => o.dd < 1.2).sort((p, q) => p.dd - q.dd)[0]?.h
-      : gardenHits.find(h => px >= h.x0 && px < h.x1);
-    if (hit) { focusArea = focusArea === hit.name ? null : hit.name; renderGrid(); renderThreads(); }
-  });
-  $('repStart').onclick = startReps;
+  for (const b of document.querySelectorAll('#agSeg [data-a]')) b.onclick = () => { agTab = b.dataset.a; renderAgenda(); };
   $('tbReps').onclick = startReps;
   $('repClose').onclick = closeReps;
-  $('gapFind').onclick = runGap;
-  const qt = $('qt');
-  qt.oninput = () => { $('qtErr').textContent = ''; autosize(qt); };
-  qt.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); keepThought(); } };
-  $('qtSend').onclick = keepThought;
-  $('qtPen').onclick = () => ctx.showWrite();
-  $('srcAdd').onclick = () => { $('srcAdd').hidden = true; $('srcEdit').hidden = false; $('srcInput').value = ''; $('srcInput').focus(); };
-  $('srcInput').onkeydown = async e => {
-    if (e.key === 'Enter') { const v = $('srcInput').value.trim(); $('srcEdit').hidden = true; if (v) await ctx.saveSettings({ source: v }); renderSource(); }
-    if (e.key === 'Escape') { $('srcEdit').hidden = true; renderSource(); }
-  };
-  $('srcInput').onblur = () => { setTimeout(() => { if (!$('srcEdit').hidden) { $('srcEdit').hidden = true; renderSource(); } }, 150); };
-  $('srcClear').onclick = async () => { await ctx.saveSettings({ source: '' }); renderSource(); };
   $('tbHome').onclick = () => ctx.showHome();
   $('tbPen').onclick = () => ctx.showWrite();
-  $('qtPen').title = 'Open the full page';
   $('tbWeb').onclick = () => ctx.showWeb();
   $('tbSettings').onclick = () => ctx.openSettings();
   for (const b of document.querySelectorAll('[data-wall]')) b.onclick = async () => {
@@ -867,16 +786,12 @@ export async function initHome(c) {
     await ctx.saveSettings({ wallpaper: b.dataset.wall }); paintWall(); syncSettingsUI();
   };
   $('wallFile').onchange = e => { const f = e.target.files[0]; if (f) setWallFromFile(f).catch(() => ctx.toast('couldn\'t use that image')); e.target.value = ''; };
-  for (const b of document.querySelectorAll('#gardenSeg span')) b.onclick = async () => {
-    await ctx.saveSettings({ gardenStyle: b.dataset.g }); renderGarden();
-  };
-  document.fonts?.load?.('700 18px Caveat').then(() => { if (gardenStyle() === 'plan') renderGarden(); }).catch(() => {});
-  for (const b of document.querySelectorAll('[data-cal]')) b.onclick = async () => {
-    await ctx.saveSettings({ calStyle: b.dataset.cal }); miniCache.clear(); syncSettingsUI(); renderGrid();
-  };
   for (const b of document.querySelectorAll('[data-look]')) b.onclick = async () => {
     await ctx.saveSettings({ appearance: b.dataset.look }); paintWall(); renderGrid(); syncSettingsUI(); ctx.onAppearance?.();
   };
   if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage();
-  paintWall(); syncSettingsUI(); refresh(); renderGap(); renderHard();
+  paintWall(); syncSettingsUI();
+  await loadLibrary();
+  initWriteCard();
+  refresh(); renderHard();
 }

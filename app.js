@@ -1,5 +1,6 @@
 import { db, initStorage, watch } from './db.js';
-import { BASE_WIDTH, drawStroke, setupInk, normalize, renderNote } from './ink.js';
+import { normalize, renderNote } from './ink.js';
+import { InkSurface } from './surface.js';
 import { fileNote, reweave, claudeSampler } from './ai.js';
 import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall } from './home.js';
 
@@ -86,134 +87,30 @@ function drawNote(n, opts = {}) {
 // ============================================================
 
 const paper = $('paper');
-const pctx = paper.getContext('2d');
-// The stroke being written lives on its own layer and is redrawn whole on every
-// Pencil sample, so it is always one smooth shape. On lift it is stamped onto the page.
-const liveCanvas = $('live');
-const lctx = liveCanvas.getContext('2d', { desynchronized: true });
-let strokes = [];
-let live = null; // { id, type, s }
-const touches = new Map();
-let pinchStart = 0;
-let penSeen = false;    // once the Pencil shows up, fingers and palms never draw
-let lastPenAt = 0;
-
-function fitPaper() {
-  const d = DPR();
-  for (const [c, x] of [[paper, pctx], [liveCanvas, lctx]]) {
-    c.width = innerWidth * d; c.height = innerHeight * d;
-    x.setTransform(d, 0, 0, d, 0, 0);
-  }
-  redrawPaper();
-}
-
-function redrawPaper() {
-  pctx.clearRect(0, 0, innerWidth, innerHeight);
-  setupInk(pctx, inkColor());
-  strokes.forEach(s => drawStroke(pctx, s));
-  updateWriteBar();
-}
-let cleared = null; // last cleared page, so Undo can bring it back
-
-function drawLive(predicted) {
-  lctx.clearRect(0, 0, innerWidth, innerHeight);
-  if (!live) return;
-  setupInk(lctx, inkColor());
-  drawStroke(lctx, live.s, predicted);
-}
-
-function canDraw(e) {
-  if (e.pointerType === 'pen' || e.pointerType === 'mouse') return true;
-  return e.pointerType === 'touch' && settings.fingerDraw && !penSeen;
-}
-
-const pressure = e => (e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.35) : 0.4);
-
-function addPoint(ev) {
-  const pts = live.s.pts, last = pts[pts.length - 1];
-  const x = ev.clientX, y = ev.clientY;
-  if (last && Math.hypot(x - last[0], y - last[1]) < 0.35) { last[2] = Math.max(last[2], pressure(ev)); return; }
-  pts.push([x, y, pressure(ev)]);
-}
-
-function startStroke(e) {
-  try { paper.setPointerCapture(e.pointerId); } catch {}
-  live = { id: e.pointerId, type: e.pointerType, s: { w: BASE_WIDTH, pts: [] } };
-  addPoint(e);
-  drawLive();
-  $('writeHint').classList.add('gone');
-}
-
-function commitStroke() {
-  if (!live) return;
-  if (live.s.pts.length) {
-    strokes.push(live.s);
-    setupInk(pctx, inkColor());
-    drawStroke(pctx, live.s);
-  }
-  live = null;
-  drawLive();
-  updateWriteBar();
-}
-
-paper.addEventListener('pointerdown', e => {
-  if (e.pointerType === 'pen') {
-    penSeen = true; lastPenAt = performance.now();
-    // The Pencil always wins: a palm or finger stroke already in progress is thrown away.
-    if (live && live.type !== 'pen') { live = null; drawLive(); }
-    touches.clear(); pinchStart = 0;
-  }
-  if (canDraw(e) && !live) { startStroke(e); return; }
-  if (e.pointerType === 'touch') {
-    touches.set(e.pointerId, [e.clientX, e.clientY]);
-    if (touches.size === 2) pinchStart = spread();
-  }
+const page = new InkSurface(paper, {
+  inkColor: () => inkColor(),
+  fingerDraw: () => !!settings.fingerDraw,
+  onChange: () => updateWriteBar(),
+  onPinchIn: () => showHome(),
+  onStart: () => $('writeHint').classList.add('gone'),
 });
-
-paper.addEventListener('pointermove', e => {
-  if (live && e.pointerId === live.id) {
-    const evs = e.getCoalescedEvents?.() || [];
-    (evs.length ? evs : [e]).forEach(addPoint);
-    // Draw a few predicted samples ahead of the nib to hide latency (they are not kept).
-    const pred = (e.getPredictedEvents?.() || []).slice(0, 3).map(p => [p.clientX, p.clientY, pressure(p)]);
-    drawLive(pred);
-    if (live.type === 'pen') lastPenAt = performance.now();
-    return;
-  }
-  if (touches.has(e.pointerId)) {
-    touches.set(e.pointerId, [e.clientX, e.clientY]);
-    // Pinch in on the page = step back to see the web. Never while the Pencil is in use.
-    const quiet = performance.now() - lastPenAt > 600;
-    if (quiet && !live && touches.size === 2 && pinchStart && spread() < pinchStart * 0.62) {
-      touches.clear(); pinchStart = 0; showHome();
-    }
-  }
-});
-
-function endPointer(e) {
-  if (live && e.pointerId === live.id) {
-    if (e.type === 'pointerup') addPoint(e);
-    commitStroke();
-  }
-  touches.delete(e.pointerId);
-  if (touches.size < 2) pinchStart = 0;
-}
-paper.addEventListener('pointerup', endPointer);
-paper.addEventListener('pointercancel', endPointer);
-paper.addEventListener('lostpointercapture', endPointer);
-
-// iPadOS Safari otherwise claims Pencil drags for text selection, Scribble and the
-// magnifier, and cancels the stroke a few pixels in. Owning every touch on the page stops that.
-for (const t of ['touchstart', 'touchmove', 'touchend']) {
-  paper.addEventListener(t, ev => ev.preventDefault(), { passive: false });
-}
+function fitPaper() { page.resize(); }
+function redrawPaper() { page.redraw(); updateWriteBar(); }
 document.addEventListener('gesturestart', ev => ev.preventDefault());
 document.addEventListener('dblclick', ev => ev.preventDefault(), { passive: false });
 
-function spread() {
-  const [a, b] = [...touches.values()];
-  return Math.hypot(a[0] - b[0], a[1] - b[1]);
+// Pen colors and the eraser, shared by the full page and the Today card.
+function bindPens(box, surface) {
+  const sync = () => {
+    for (const b of box.querySelectorAll('[data-c]')) b.classList.toggle('on', surface.tool === 'pen' && +b.dataset.c === surface.color);
+    box.querySelector('[data-tool="eraser"]')?.classList.toggle('on', surface.tool === 'eraser');
+  };
+  for (const b of box.querySelectorAll('[data-c]')) b.onclick = () => { surface.tool = 'pen'; surface.color = +b.dataset.c; sync(); };
+  const er = box.querySelector('[data-tool="eraser"]');
+  if (er) er.onclick = () => { surface.tool = surface.tool === 'eraser' ? 'pen' : 'eraser'; sync(); };
+  sync();
 }
+bindPens($('pagePens'), page);
 
 // Pencil or keyboard. Loom remembers which you used last; a laptop starts on the keyboard.
 const writeText = $('writeText');
@@ -230,20 +127,17 @@ function setWriteMode(m, save = true) {
   if (save && settings.writeMode !== m) { settings.writeMode = m; db.set('settings', settings).catch(() => {}); }
 }
 function updateWriteBar() {
-  const has = writeMode === 'type' ? !!writeText.value.trim() : strokes.length > 0;
-  document.querySelector('.w-bar').classList.toggle('empty', !has && !(writeMode === 'pen' && cleared));
-  $('writeHint').classList.toggle('gone', writeMode === 'type' || strokes.length > 0);
+  const has = writeMode === 'type' ? !!writeText.value.trim() : page.hasInk;
+  document.querySelector('.w-bar').classList.toggle('empty', !has && !(writeMode === 'pen' && page.past.length));
+  $('writeHint').classList.toggle('gone', writeMode === 'type' || page.hasInk);
+  $('pagePens').hidden = writeMode === 'type';
 }
 $('modePen').onclick = () => setWriteMode('pen');
 $('modeType').onclick = () => setWriteMode('type');
 writeText.addEventListener('input', () => { clearedText = null; updateWriteBar(); });
 writeText.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('file').click(); } });
 
-$('undo').onclick = () => {
-  if (strokes.length) strokes.pop();
-  else if (cleared) { strokes = cleared; cleared = null; }
-  redrawPaper();
-};
+$('undo').onclick = () => page.undo();
 $('clearPage').onclick = () => {
   if (writeMode === 'type') {
     if (!writeText.value.trim()) { if (clearedText) { writeText.value = clearedText; clearedText = null; updateWriteBar(); } return; }
@@ -251,9 +145,7 @@ $('clearPage').onclick = () => {
     toast('cleared · tap the bin again to bring it back');
     return;
   }
-  if (!strokes.length) return;
-  cleared = strokes; strokes = []; redrawPaper();
-  toast('page cleared · undo brings it back');
+  if (page.clear()) toast('page cleared · undo brings it back');
 };
 
 $('file').onclick = async () => {
@@ -264,34 +156,55 @@ $('file').onclick = async () => {
     writeText.value = ''; clearedText = null; updateWriteBar(); writeText.focus({ preventScroll: true });
     return;
   }
-  if (!strokes.length) return;
-  const n = normalize(strokes);
-  const note = {
-    id: uid(), created: Date.now(), kind: 'ink', strokes: n.strokes, w: n.w, h: n.h,
-    source: settings.source || '', rung: 1, due: null, reps: [],
-    status: 'pending', text: '', summary: '', cluster: '', links: [],
-  };
-  try { await db.putNote(note); }
+  if (!page.hasInk) return;
+  try { await addInkNote(page.strokes); }
   catch (e) { console.error(e); toast(`couldn't save · ${saveError(e)}`, 5000); return; } // the ink stays on the page
-  notes.push(note); cleared = null;
   // Let the page clear with a small exhale.
   paper.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.96) translateY(-12px)' }],
-    { duration: 380, easing: 'ease-in' }).onfinish = () => { strokes = []; redrawPaper(); };
-  updateCount();
-  web.dirty = true;
-  toast('kept');
-  processQueue();
+    { duration: 380, easing: 'ease-in' }).onfinish = () => { page.take(); };
 };
+
+// Notes carry what you were reading or working on (from the Library), and any deep dive you were exploring.
+function noteContext() {
+  const c = { source: settings.source || '', sourceId: settings.sourceId || '' };
+  if (pendingDive) { c.dive = pendingDive.text; if (pendingDive.noteId) c.links = [{ id: pendingDive.noteId, reason: 'explores a question you raised' }]; }
+  return c;
+}
+let pendingDive = null; // { noteId, idx, text } while answering a deep dive
+function setDive(d) { pendingDive = d; }
+async function finishDive() {
+  if (!pendingDive) return;
+  const n = notes.find(m => m.id === pendingDive.noteId), q = n?.questions?.[pendingDive.idx];
+  if (q) { q.done = true; q.doneAt = Date.now(); await db.putNote(n).catch(() => {}); }
+  if (pendingDive.idx === -1) { const g = await db.get('gap').catch(() => null); if (g) await db.set('gap', { ...g, done: true }).catch(() => {}); }
+  pendingDive = null;
+}
+
+async function addInkNote(strokes) {
+  const n = normalize(strokes), ctx0 = noteContext();
+  const note = {
+    id: uid(), created: Date.now(), kind: 'ink', strokes: n.strokes, w: n.w, h: n.h,
+    rung: 1, due: null, reps: [], todos: [], questions: [],
+    status: 'pending', text: '', summary: '', cluster: '', links: [], ...ctx0,
+  };
+  await db.putNote(note); // throws on failure; the caller keeps the ink
+  notes.push(note);
+  await finishDive();
+  updateCount(); web.dirty = true; toast('kept'); refreshHome();
+  processQueue();
+}
 
 async function addTextNote(text) {
   const lines = textLines(text).slice(0, 14);
   const note = {
     id: uid(), created: Date.now(), kind: 'text', strokes: [], w: 344, h: lines.length * 24 + 24,
-    source: settings.source || '', rung: 1, due: null, reps: [],
-    status: 'pending', text, summary: '', cluster: '', links: [],
+    rung: 1, due: null, reps: [], todos: [], questions: [],
+    status: 'pending', text, summary: '', cluster: '', links: [], ...noteContext(),
   };
   await db.putNote(note); // throws on failure; the caller keeps the text
   notes.push(note);
+  await finishDive();
+  refreshHome();
   updateCount();
   web.dirty = true;
   toast('kept');
@@ -337,7 +250,8 @@ async function processQueue() {
         const others = notes.filter(n => n.id !== note.id);
         const out = await fileNote(settings.apiKey, note, others);
         Object.assign(note, { text: out.text, summary: out.summary, cluster: out.cluster, links: out.links, status: 'done',
-          todos: out.todos.map(t => ({ text: t, done: false })) });
+          todos: out.todos.map(t => ({ text: t, done: false })),
+          questions: (out.questions || []).map(t => ({ text: t, done: false })) });
         if (!note.typeSet) { note.due = null; applyType(note, out.type); }
         placeNear(note);
         await db.putNote(note);
@@ -904,7 +818,7 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
   settings = { ...settings, ...(await db.get('settings').catch(() => null)) };
   notes = (await db.allNotes()).sort((a, b) => a.created - b.created);
   for (const n of notes) { // older notes predate the ladder
-    n.kind ||= 'ink'; n.reps ||= []; n.todos ||= [];
+    n.kind ||= 'ink'; n.reps ||= []; n.todos ||= []; n.questions ||= [];
     if (n.status === 'done') { n.rung ||= 1; n.due ||= n.created + DAY; }
   }
   fitPaper(); fitMap(); updateCount();
@@ -917,7 +831,14 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     isDark: systemDark,
     onAppearance: () => retheme(),
     addTextNote,
+    addInkNote,
     saveError,
+    InkSurface, bindPens,
+    inkColor: () => inkColor(),
+    setDive,
+    currentDive: () => pendingDive,
+    openWriteText: text => { showWrite('type'); writeText.value = text; updateWriteBar(); writeText.focus(); },
+    openWriteWith: strokes => { showWrite('pen'); page.load(strokes); },
     applyType,
     showHome, showWrite, showWeb,
     openSheet,

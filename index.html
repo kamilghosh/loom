@@ -28,6 +28,36 @@
         <h1 class="h-title">Today</h1>
       </header>
 
+      <!-- Write: Pencil straight onto the page, or type -->
+      <section class="write-card" id="writeCard">
+        <div class="wc-top">
+          <span class="wc-label" id="wcLabel">Writing freely</span>
+          <button id="wcClear" class="wc-clear" aria-label="Stop writing about this" hidden>×</button>
+        </div>
+        <div class="wc-body">
+          <canvas id="wcInk" style="height:200px"></canvas>
+          <p id="wcHint" class="wc-hint">What clicked just now?<span class="wc-cursor"></span></p>
+          <textarea id="qt" rows="4" placeholder="What clicked just now?" hidden></textarea>
+        </div>
+        <div class="wc-bar">
+          <div class="mode" id="wcMode" role="group" aria-label="Write with">
+            <button data-m="pen" class="bar-btn" aria-label="Write with Pencil"><svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg></button>
+            <button data-m="type" class="bar-btn" aria-label="Type"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg></button>
+          </div>
+          <div class="pens" id="cardPens">
+            <button data-c="0" class="pen p0" aria-label="Ink"></button><button data-c="1" class="pen p1" aria-label="Blue"></button><button data-c="2" class="pen p2" aria-label="Red"></button><button data-c="3" class="pen p3" aria-label="Green"></button><button data-c="4" class="pen p4" aria-label="Orange"></button>
+            <button data-tool="eraser" class="bar-btn" aria-label="Eraser"><svg viewBox="0 0 24 24"><path d="M15 4l5 5-9 9H6l-3-3z"/><path d="M9 18h11"/></svg></button>
+          </div>
+          <button id="wcUndo" class="bar-btn" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
+          <span class="wc-spacer"></span>
+          <button id="wcLink" class="wc-ghost" aria-label="Add a link">+ Link</button>
+          <button id="wcExpand" class="bar-btn" aria-label="Open the full page"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button>
+          <button id="wcKeep" class="btn-blue">Keep</button>
+        </div>
+        <p id="qtErr" class="rep-err"></p>
+      </section>
+
+      <!-- The year, front and center -->
       <div class="g cal-card" id="calCard">
         <div class="g-head">
           <span class="g-h"><span id="yrLabel"></span> <span id="dayCount" class="s2"></span></span>
@@ -40,58 +70,28 @@
         </div>
       </div>
 
-      <div class="g">
-        <div class="g-head"><span class="g-h">Garden <span id="gardenNote" class="s2"></span></span>
-          <div class="seg" id="gardenSeg"><span data-g="plants">Plants</span><span data-g="plan">Plan</span></div>
-        </div>
-        <canvas id="garden"></canvas>
-      </div>
-
       <div class="h-cols">
-        <div class="g">
-          <p class="g-h">In development</p>
-          <div id="hThreads"></div>
-        </div>
-        <div class="h-side">
-          <div class="g">
-            <p class="g-label s2">Today's reps</p>
-            <p class="reps-line"><span id="repCount"></span><span id="repTime" class="s2"></span></p>
-            <button id="repStart" class="btn-blue wide">Start reps</button>
-          </div>
-          <div class="g">
-            <p class="g-label s2">To do</p>
-            <div id="todoBody"></div>
-          </div>
-          <div class="g">
-            <p class="g-label s2">A gap in your thinking</p>
-            <div id="gapBody"></div>
-            <button id="gapFind" class="btn-quiet">Find a gap</button>
-          </div>
-          <div class="g">
-            <p class="g-label s2">Today's hard thing</p>
-            <div id="hardBody"></div>
-          </div>
-        </div>
-      </div>
+        <!-- Library -->
+        <section class="lib-wrap">
+          <div class="g-head lib-head"><span class="g-h">Library</span><span class="s2 lib-sub">What you're reading, watching and working on</span></div>
+          <form id="libForm" class="g lib-add">
+            <input id="libUrl" placeholder="Paste a link, or name a book or project" autocomplete="off">
+            <button class="btn-blue" type="submit">Add</button>
+          </form>
+          <p id="libErr" class="rep-err"></p>
+          <div id="libGrid" class="lib-grid"></div>
+        </section>
 
-      <div class="g composer">
-        <div class="cmp-row">
-          <button id="qtPen" class="cmp-icon" aria-label="Write by hand">
-            <svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>
-          </button>
-          <div class="cmp-mid">
-            <textarea id="qt" rows="1" placeholder="What clicked just now?"></textarea>
-            <div class="cmp-src">
-              <span id="srcChip" class="src-chip" hidden><span id="srcName"></span><button id="srcClear" aria-label="Stop attaching this source">×</button></span>
-              <button id="srcAdd" class="src-add s2">+ Add what you're reading or watching</button>
-              <span id="srcEdit" hidden><input id="srcInput" placeholder="Book, video, article or link"></span>
-            </div>
-            <p id="qtErr" class="rep-err"></p>
+        <!-- Agenda: your thinking, sorted -->
+        <section class="g agenda">
+          <div class="g-head"><span class="g-h">Agenda</span>
+            <div class="seg" id="agSeg"><span data-a="review">Review</span><span data-a="dive">Deep dives</span><span data-a="todo">To do</span></div>
           </div>
-          <button id="qtSend" class="cmp-send" aria-label="Keep this thought">
-            <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-          </button>
-        </div>
+          <div class="ag-hard"><p class="g-label s2">Today's hard thing</p><div id="hardBody"></div></div>
+          <p id="agSub" class="s2 ag-subline"></p>
+          <div id="agBody"></div>
+          <div id="agFoot" class="ag-foot"></div>
+        </section>
       </div>
       <div class="tb-space"></div>
     </div>
@@ -116,7 +116,6 @@
 <!-- WRITE: the blank page -->
 <section id="write" class="view">
   <canvas id="paper"></canvas>
-  <canvas id="live"></canvas>
   <p id="writeHint" class="write-hint">Write anything</p>
   <textarea id="writeText" class="write-text" placeholder="Type anything" hidden></textarea>
   <div class="w-top">
@@ -131,6 +130,10 @@
       <button id="modeType" class="bar-btn" aria-label="Type with the keyboard"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg></button>
     </div>
     <span class="bar-div"></span>
+    <div class="pens" id="pagePens">
+      <button data-c="0" class="pen p0" aria-label="Ink"></button><button data-c="1" class="pen p1" aria-label="Blue"></button><button data-c="2" class="pen p2" aria-label="Red"></button><button data-c="3" class="pen p3" aria-label="Green"></button><button data-c="4" class="pen p4" aria-label="Orange"></button>
+      <button data-tool="eraser" class="bar-btn" aria-label="Eraser"><svg viewBox="0 0 24 24"><path d="M15 4l5 5-9 9H6l-3-3z"/><path d="M9 18h11"/></svg></button>
+    </div>
     <button id="undo" class="bar-btn" aria-label="Undo last stroke"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
     <button id="clearPage" class="bar-btn" aria-label="Clear the page"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
     <button id="file" class="btn-blue keep" aria-label="Keep this thought">Keep</button>
@@ -191,11 +194,6 @@
           <button data-wall="plain" class="sw sw-plain"><i></i>Plain</button>
           <button data-wall="image" class="sw sw-image"><i></i>Your image</button>
         </div>
-      </div>
-    </div>
-    <div class="grp" style="margin-top:10px">
-      <div class="grp-row"><span>Calendar</span>
-        <div class="seg" id="calSeg"><span data-cal="blue">Blue grid</span><span data-cal="glass">Glass</span></div>
       </div>
     </div>
     <input id="wallFile" type="file" accept="image/*" hidden>

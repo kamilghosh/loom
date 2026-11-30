@@ -43,12 +43,12 @@ async function tx(store, mode, fn) {
 // Anything still large is split across extra chunk documents.
 const CHUNK = 180000;
 
-function encodeInk(strokes) {
+function encodeInk(strokes) { // v3: also stores each stroke's pen color
   const out = [];
   const put = v => { v = v < 0 ? -v * 2 - 1 : v * 2; while (v >= 128) { out.push((v & 127) | 128); v = Math.floor(v / 128); } out.push(v); };
   put(strokes.length);
   for (const st of strokes) {
-    put(Math.round(st.w * 10)); put(st.pts.length);
+    put(Math.round(st.w * 10)); put(st.c || 0); put(st.pts.length);
     let px = 0, py = 0, pp = 0;
     for (const [x, y, p] of st.pts) {
       const qx = Math.round(x * 2), qy = Math.round(y * 2), qp = Math.round((p || 0) * 31);
@@ -60,15 +60,15 @@ function encodeInk(strokes) {
   return btoa(bin);
 }
 
-function decodeInk(b64) {
+function decodeInk(b64, v3 = true) {
   const bin = atob(b64); let i = 0;
   const get = () => { let v = 0, m = 1, b; do { b = bin.charCodeAt(i++); v += (b & 127) * m; m *= 128; } while (b & 128); return v % 2 ? -(v + 1) / 2 : v / 2; };
   const strokes = [];
   for (let s = get(), k = 0; k < s; k++) {
-    const w = get() / 10, n = get(), pts = [];
+    const w = get() / 10, c = v3 ? get() : 0, n = get(), pts = [];
     let px = 0, py = 0, pp = 0;
     for (let j = 0; j < n; j++) { px += get(); py += get(); pp += get(); pts.push([px / 2, py / 2, pp / 31]); }
-    strokes.push({ w, pts });
+    strokes.push(c ? { w, c, pts } : { w, pts });
   }
   return strokes;
 }
@@ -77,10 +77,10 @@ function decodeInk(b64) {
 function pack(note) {
   const { strokes, ...rest } = note;
   const ink = strokes?.length ? encodeInk(strokes) : '';
-  if (ink.length <= CHUNK) return { doc: { ...rest, ink2: ink }, chunks: [] };
+  if (ink.length <= CHUNK) return { doc: { ...rest, ink3: ink }, chunks: [] };
   const chunks = [];
   for (let i = 0; i < ink.length; i += CHUNK) chunks.push(ink.slice(i, i + CHUNK));
-  return { doc: { ...rest, ink2: '', inkChunks: chunks.length }, chunks };
+  return { doc: { ...rest, inkChunks: chunks.length, inkV: 3 }, chunks };
 }
 
 function unpackOld(ink) {
@@ -92,10 +92,11 @@ function unpackOld(ink) {
 
 // doc (+ chunk strings) -> note
 function unpack(doc, chunks = []) {
-  const { ink, ink2, inkChunks, by, ...rest } = doc;
+  const { ink, ink2, ink3, inkChunks, inkV, by, ...rest } = doc;
   let strokes = [];
-  if (inkChunks) strokes = decodeInk(chunks.join(''));
-  else if (ink2) strokes = decodeInk(ink2);
+  if (inkChunks) strokes = decodeInk(chunks.join(''), inkV === 3);
+  else if (ink3) strokes = decodeInk(ink3, true);
+  else if (ink2) strokes = decodeInk(ink2, false);
   else if (ink) strokes = unpackOld(ink);
   return { ...rest, strokes };
 }

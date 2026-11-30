@@ -3,6 +3,8 @@
 // so live writing, the saved page and the thumbnails in the web all look identical.
 
 export const BASE_WIDTH = 2.7;
+// Pen colors for drawings and diagrams. 0 is the page's own ink (follows light/dark).
+export const PEN_COLORS = [null, '#0A84FF', '#FF453A', '#30D158', '#FF9F0A'];
 
 // Apple Pencil reports light handwriting at low pressure; a sqrt curve keeps
 // normal writing full-bodied while still letting a hard press go bold.
@@ -57,6 +59,15 @@ function densify(src, step = 2) {
 }
 
 export function drawStroke(ctx, s, extra) {
+  if (s.c && PEN_COLORS[s.c]) {
+    ctx.save(); ctx.fillStyle = PEN_COLORS[s.c];
+    drawStrokeShape(ctx, s, extra);
+    ctx.restore(); return;
+  }
+  drawStrokeShape(ctx, s, extra);
+}
+
+function drawStrokeShape(ctx, s, extra) {
   const pts = densify(extra && extra.length ? s.pts.concat(extra) : s.pts);
   const n = pts.length;
   if (!n) return;
@@ -104,7 +115,7 @@ export function bounds(strokes) {
 // Move strokes so their bounding box starts at (pad, pad). Returns { strokes, w, h }.
 export function normalize(strokes, pad = 12) {
   const b = bounds(strokes);
-  const out = strokes.map(s => ({ w: s.w, pts: s.pts.map(([x, y, p]) => [
+  const out = strokes.map(s => ({ w: s.w, ...(s.c ? { c: s.c } : {}), pts: s.pts.map(([x, y, p]) => [
     Math.round((x - b.x0 + pad) * 10) / 10, Math.round((y - b.y0 + pad) * 10) / 10, Math.round(p * 100) / 100,
   ]) }));
   return { strokes: out, w: b.w + pad * 2, h: b.h + pad * 2 };

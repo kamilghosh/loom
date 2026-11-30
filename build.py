@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-ORDER = ['db', 'ink', 'ai', 'home', 'app']
+ORDER = ['db', 'ink', 'surface', 'ai', 'home', 'app']
 
 
 def wrap(name: str) -> str:
