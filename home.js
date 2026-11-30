@@ -10,7 +10,7 @@ const INTERVALS = [1, 3, 7, 16, 35]; // days until the next rep, by rung reached
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 let ctx;              // functions and state handed over by app.js
-let view = 'year';    // 'year' | 'month'
+let view = 'month';   // 'year' | 'month' (remembered)
 let focusArea = null; // area name the grid is filtered to
 let wallImg = null;   // uploaded wallpaper (Image)
 
@@ -773,7 +773,8 @@ export function onTheme() { if (ctx) { miniCache.clear(); paintWall(); renderGri
 
 export async function initHome(c) {
   ctx = c;
-  for (const b of document.querySelectorAll('#hSeg span')) b.onclick = () => { view = b.dataset.v; renderGrid(); };
+  view = ctx.settings().calView || 'month';
+  for (const b of document.querySelectorAll('#hSeg span')) b.onclick = () => { view = b.dataset.v; ctx.saveSettings({ calView: view }); renderGrid(); };
   for (const b of document.querySelectorAll('#agSeg [data-a]')) b.onclick = () => { agTab = b.dataset.a; renderAgenda(); };
   $('tbReps').onclick = startReps;
   $('repClose').onclick = closeReps;
