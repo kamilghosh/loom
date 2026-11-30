@@ -408,7 +408,7 @@ body .s2 { color: var(--g-2); }
 .wc-label { font-size: 13px; font-weight: 600; color: rgba(29,27,24,.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wc-clear { background: rgba(29,27,24,.07); border: 0; border-radius: 50%; width: 22px; height: 22px; line-height: 20px; color: rgba(29,27,24,.6); cursor: pointer; padding: 0; flex: none; }
 .wc-body { position: relative; margin: 6px -4px 8px; }
-canvas#wcInk { position: relative; inset: auto; display: block; width: 100%; touch-action: pan-y; cursor: crosshair; transition: height .25s ease; }
+canvas#wcInk { position: relative; inset: auto; display: block; width: 100%; touch-action: pan-y; cursor: crosshair; }
 .wc-hint { position: absolute; top: 10px; left: 6px; margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.02em; color: rgba(29,27,24,.32); pointer-events: none; }
 .wc-cursor { display: inline-block; width: 2px; height: 26px; background: #0A84FF; margin-left: 3px; vertical-align: -4px; animation: blink 1.1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }

@@ -2,7 +2,7 @@ import { db, initStorage, watch } from './db.js';
 import { normalize, renderNote } from './ink.js';
 import { InkSurface } from './surface.js';
 import { fileNote, reweave, claudeSampler } from './ai.js';
-import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall } from './home.js';
+import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall, nameSourceFromNote } from './home.js';
 
 const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -148,7 +148,12 @@ $('clearPage').onclick = () => {
   if (page.clear()) toast('page cleared · undo brings it back');
 };
 
+let pageKeeping = false;
 $('file').onclick = async () => {
+  if (pageKeeping) return; pageKeeping = true;
+  try { await keepPage(); } finally { pageKeeping = false; }
+};
+async function keepPage() {
   if (writeMode === 'type') {
     const v = writeText.value.trim();
     if (!v) return;
@@ -160,9 +165,9 @@ $('file').onclick = async () => {
   try { await addInkNote(page.strokes); }
   catch (e) { console.error(e); toast(`couldn't save · ${saveError(e)}`, 5000); return; } // the ink stays on the page
   // Let the page clear with a small exhale.
-  paper.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.96) translateY(-12px)' }],
-    { duration: 380, easing: 'ease-in' }).onfinish = () => { page.take(); };
-};
+  page.take(); // clear at once so a second tap can't keep it again
+  paper.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
+}
 
 // Notes carry what you were reading or working on (from the Library), and any deep dive you were exploring.
 function noteContext() {
@@ -253,6 +258,7 @@ async function processQueue() {
           todos: out.todos.map(t => ({ text: t, done: false })),
           questions: (out.questions || []).map(t => ({ text: t, done: false })) });
         if (!note.typeSet) { note.due = null; applyType(note, out.type); }
+        if (out.sourceTitle && note.sourceId) nameSourceFromNote(note.sourceId, out.sourceTitle).catch(() => {});
         placeNear(note);
         await db.putNote(note);
         web.dirty = true; web.heat(0.6); refreshHome();

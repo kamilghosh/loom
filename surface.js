@@ -17,6 +17,12 @@ export class InkSurface {
     this.touches = new Map(); this.pinchStart = 0;
     this.w = 0; this.h = 0; this.rect = null;
     this.bind();
+    // Keep the drawing buffer exactly the size of the canvas on screen (growing card, rotation, split view).
+    // A buffer that lags its box gets stretched, and the ink drifts away from the nib.
+    if (window.ResizeObserver) new ResizeObserver(() => {
+      const r = this.cv.getBoundingClientRect();
+      if (Math.abs(r.width - this.w) > .5 || Math.abs(r.height - this.h) > .5) this.resize();
+    }).observe(canvas);
   }
 
   get hasInk() { return this.strokes.length > 0; }
@@ -53,7 +59,8 @@ export class InkSurface {
   take() { const s = this.strokes; this.strokes = []; this.past = []; this.redraw(); this.changed(); return s; }
   changed() { this.o.onChange?.(); }
 
-  pt(e) { const r = this.rect || this.cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  // Measured on every sample: the page can scroll or the card can grow mid-stroke.
+  pt(e) { const r = this.cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
   pressure(e) { return e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.35) : 0.4; }
   canDraw(e) {
     if (e.pointerType === 'pen' || e.pointerType === 'mouse') return true;

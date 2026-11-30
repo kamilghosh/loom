@@ -9,7 +9,7 @@ export function claudeSampler() {
   if (!window.claude?.use) return Promise.resolve(null);
   return (samplerPromise ||= window.claude.use('sample').catch(() => null));
 }
-const FILE_SHAPE = '{"text": string, "summary": string, "cluster": string, "type": "remember" | "thought" | "todo", "todos": [string], "questions": [string], "links": [{"id": string, "reason": string}]}';
+const FILE_SHAPE = '{"text": string, "summary": string, "cluster": string, "type": "remember" | "thought" | "todo", "todos": [string], "questions": [string], "sourceTitle": string, "links": [{"id": string, "reason": string}]}';
 const REWEAVE_SHAPE = '{"clusters": [{"name": string, "ids": [string]}], "links": [{"a": string, "b": string, "reason": string}], "types": [{"id": string, "type": "remember" | "thought" | "todo"}]}';
 function samplerError(e) {
   const err = new Error(e?.message || 'Claude could not answer');
@@ -39,13 +39,14 @@ For each new thought you:
    - "remember": notes on something they consumed or are learning (a lecture, video, book, article, course, conversation): ideas, facts, frameworks, their own questions or summaries, where holding onto it and being able to recall and explain it later is worth it. A thought written while a source is set leans strongly toward "remember".
    - "todo": the note is mainly an action they intend to take.
    - "thought": everything else: a general idea, reflection, opinion, feeling, observation, plan-in-progress.
+8. If the note names the work it is about (an article, video, book or course title, and author if given), return it as sourceTitle, e.g. "How to Manage Multiple Interests, Sam Rinko". Otherwise return an empty string.
 7. Pull out the open questions they raised themselves (things they wonder, want to look into, are unsure about), in their own words, as short questions. Only questions they actually asked or clearly implied; never invent questions for them. Often there are none.
 6. Pull out clear action items as short imperative lines in their words ("Email the prof about the deadline"), from any type of note. Only explicit intentions to do something, not every "should" in a reflection. For a "todo" note, list its action(s) here too. Often there are none.`;
 
 const FILE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['text', 'summary', 'cluster', 'type', 'todos', 'questions', 'links'],
+  required: ['text', 'summary', 'cluster', 'type', 'todos', 'questions', 'sourceTitle', 'links'],
   properties: {
     text: { type: 'string' },
     summary: { type: 'string' },
@@ -53,6 +54,7 @@ const FILE_SCHEMA = {
     type: { type: 'string', enum: ['remember', 'thought', 'todo'] },
     todos: { type: 'array', items: { type: 'string' } },
     questions: { type: 'array', items: { type: 'string' } },
+    sourceTitle: { type: 'string' },
     links: {
       type: 'array',
       items: {
@@ -162,6 +164,7 @@ export async function fileNote(apiKey, note, others) {
     type: ['remember', 'thought', 'todo'].includes(out?.type) ? out.type : (note.source ? 'remember' : 'thought'),
     todos: (Array.isArray(out?.todos) ? out.todos : []).map(t => String(t).trim()).filter(Boolean).slice(0, 8),
     questions: (Array.isArray(out?.questions) ? out.questions : []).map(t => String(t).trim()).filter(Boolean).slice(0, 6),
+    sourceTitle: String(out?.sourceTitle || '').trim().slice(0, 120),
     links: (Array.isArray(out?.links) ? out.links : [])
       .map(l => ({ id: String(l?.id ?? ''), reason: String(l?.reason ?? '') }))
       .filter(l => ids.has(l.id) && l.id !== note.id).slice(0, 5),

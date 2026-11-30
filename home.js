@@ -532,6 +532,18 @@ async function addToLibrary(raw) {
   return item;
 }
 
+// When a card is only named after its website, take the title your note gives it.
+export async function nameSourceFromNote(sourceId, title) {
+  const it = library.find(i => i.id === sourceId);
+  if (!it || !title) return;
+  const generic = !it.renamed && (it.title === it.host || /^(youtube video|substack\.com|medium\.com)$/i.test(it.title));
+  if (!generic) return;
+  const old = it.title; it.title = title; await saveLibrary();
+  if (ctx.settings().sourceId === it.id) await ctx.saveSettings({ source: title });
+  for (const n of ctx.notes()) if (n.sourceId === it.id && n.source === old) { n.source = title; ctx.db.putNote(n).catch(() => {}); }
+  renderLibrary(); renderWriteLabel();
+}
+
 async function setCurrent(item) {
   await ctx.saveSettings(item ? { source: item.title, sourceId: item.id } : { source: '', sourceId: '' });
   renderWriteLabel(); renderLibrary();
@@ -560,7 +572,7 @@ function renderLibrary() {
       e.stopPropagation();
       const inp = el('input', 'lib-rename'); inp.value = it.title;
       title.replaceWith(inp); inp.focus(); inp.select();
-      const done = async () => { const v = inp.value.trim(); if (v && v !== it.title) { const old = it.title; it.title = v; await saveLibrary(); if (ctx.settings().sourceId === it.id || ctx.settings().source === old) await ctx.saveSettings({ source: v }); } renderLibrary(); renderWriteLabel(); };
+      const done = async () => { const v = inp.value.trim(); if (v && v !== it.title) { const old = it.title; it.title = v; it.renamed = true; await saveLibrary(); if (ctx.settings().sourceId === it.id || ctx.settings().source === old) await ctx.saveSettings({ source: v }); } renderLibrary(); renderWriteLabel(); };
       inp.onblur = done; inp.onkeydown = ev => { if (ev.key === 'Enter') inp.blur(); if (ev.key === 'Escape') { inp.value = it.title; inp.blur(); } };
     };
     c.append(title);
@@ -581,7 +593,8 @@ function renderLibrary() {
 
 // ---------- the write card: Pencil or keyboard, right on Today ----------
 let card = null, cardMode = 'pen';
-function cardHeight() { return Math.max(200, Math.min(640, parseInt($('wcInk').style.height) || 200)); }
+const startHeight = () => (innerWidth >= 700 ? 280 : 220);
+function cardHeight() { return Math.max(startHeight(), Math.min(640, parseInt($('wcInk').style.height) || startHeight())); }
 
 function renderWriteLabel() {
   const s = ctx.settings(), dive = ctx.currentDive?.();
@@ -619,7 +632,13 @@ function focusWriteCard() {
 
 function autosize(t) { t.style.height = 'auto'; t.style.height = Math.max(120, Math.min(420, t.scrollHeight)) + 'px'; }
 
+let keeping = false;
 async function keepCard() {
+  if (keeping) return; // one tap, one note
+  keeping = true; $('wcKeep').disabled = true;
+  try { await keepCardInner(); } finally { keeping = false; $('wcKeep').disabled = false; }
+}
+async function keepCardInner() {
   $('qtErr').textContent = '';
   try {
     if (cardMode === 'type') {
@@ -630,7 +649,7 @@ async function keepCard() {
     } else {
       if (!card.hasInk) { $('qtErr').textContent = 'Write or draw something first.'; return; }
       await ctx.addInkNote(card.strokes);
-      card.take(); $('wcInk').style.height = '200px'; card.resize();
+      card.take(); $('wcInk').style.height = startHeight() + 'px'; card.resize();
     }
   } catch (e) { console.error(e); $('qtErr').textContent = `Couldn't save: ${ctx.saveError(e)}. Your work is still here.`; return; }
   renderWriteLabel(); updateCardHint(); refresh();
@@ -643,8 +662,9 @@ function initWriteCard() {
     scrollable: true,
     onChange: () => updateCardHint(),
     onStart: () => { $('wcHint').hidden = true; },
-    onGrow: () => { const h = cardHeight(); if (h < 640) { $('wcInk').style.height = (h + 140) + 'px'; card.resize(); } },
+    onGrow: () => { const h = cardHeight(); if (h < 640) { $('wcInk').style.height = Math.min(640, h + 180) + 'px'; card.resize(); } },
   });
+  $('wcInk').style.height = startHeight() + 'px';
   ctx.bindPens($('cardPens'), card);
   for (const b of document.querySelectorAll('#wcMode [data-m]')) b.onclick = () => { setCardMode(b.dataset.m); if (b.dataset.m === 'type') $('qt').focus(); ctx.saveSettings({ writeMode: b.dataset.m }); };
   $('wcUndo').onclick = () => card.undo();
