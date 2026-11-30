@@ -1,5 +1,6 @@
 import { db, initStorage, watch } from './db.js';
 import { normalize, renderNote } from './ink.js';
+import { addSource, clearSource } from './home.js';
 import { InkSurface } from './surface.js';
 import { fileNote, reweave, claudeSampler } from './ai.js';
 import { initHome, refresh as refreshHome, onResize as homeResize, onTheme as homeTheme, refreshPanels, reloadWall, nameSourceFromNote, getGoals, addGoals } from './home.js';
@@ -89,24 +90,41 @@ function drawNote(n, opts = {}) {
 
 
 // ============================================================
-// WRITE: the blank page
+// WRITE: the blank canvas. Pencil first; type, dictate and organize too.
 // ============================================================
 
-const paper = $('paper');
+const paper = $('paper'), cvPage = $('cvPage'), cvScroll = $('cvScroll'), textLayer = $('textLayer');
+const PAGE_MIN = () => Math.max(innerHeight * 1.2, 900);
+cvPage.style.height = PAGE_MIN() + 'px';
+let texts = [];        // text boxes on the page: { id, x, y, w, el }
+let curTool = 'pen', penColor = 0, markerColor = 5, clearedTexts = null;
+
 const page = new InkSurface(paper, {
   inkColor: () => inkColor(),
   fingerDraw: () => !!settings.fingerDraw,
+  scrollable: true,                       // the Pencil writes, a finger scrolls the page
   onChange: () => updateWriteBar(),
-  onPinchIn: () => showHome(),
   onStart: () => $('writeHint').classList.add('gone'),
+  onGrow: y => growPage(y),
+  onTextTap: (x, y) => addTextBox(x, y),
+  pickTexts: inside => texts.filter(t => inside(t.x + t.w / 2, t.y + t.el.offsetHeight / 2)).map(t => t.id),
+  textRect: id => { const t = texts.find(x => x.id === id); return t && { x: t.x, y: t.y, w: t.w, h: t.el.offsetHeight }; },
+  moveTexts: (ids, dx, dy) => { for (const t of texts) if (ids.includes(t.id)) { t.x += dx; t.y += dy; placeText(t); } },
 });
 function fitPaper() { page.resize(); }
 function redrawPaper() { page.redraw(); updateWriteBar(); }
 document.addEventListener('gesturestart', ev => ev.preventDefault());
 document.addEventListener('dblclick', ev => ev.preventDefault(), { passive: false });
 
-// Pen colors and the eraser, shared by the full page and the Today card.
+// The page grows as you write toward its end, so there is always room below.
+function growPage(y) {
+  const h = parseFloat(cvPage.style.height);
+  if (y > h - 280) cvPage.style.height = Math.round(h + innerHeight * .6) + 'px';
+}
+
+// Pen colors and the eraser for any ink surface (kept for other surfaces that reuse it).
 function bindPens(box, surface) {
+  if (!box) return;
   const sync = () => {
     for (const b of box.querySelectorAll('[data-c]')) b.classList.toggle('on', surface.tool === 'pen' && +b.dataset.c === surface.color);
     box.querySelector('[data-tool="eraser"]')?.classList.toggle('on', surface.tool === 'eraser');
@@ -116,42 +134,106 @@ function bindPens(box, surface) {
   if (er) er.onclick = () => { surface.tool = surface.tool === 'eraser' ? 'pen' : 'eraser'; sync(); };
   sync();
 }
-bindPens($('pagePens'), page);
 
-// Pencil or keyboard. Loom remembers which you used last; a laptop starts on the keyboard.
-const writeText = $('writeText');
-let writeMode = 'pen', clearedText = null;
-function setWriteMode(m, save = true) {
-  writeMode = m;
-  $('write').classList.toggle('typing', m === 'type');
-  writeText.hidden = m !== 'type';
-  $('modePen').classList.toggle('on', m === 'pen');
-  $('modeType').classList.toggle('on', m === 'type');
-  $('undo').hidden = m === 'type';
-  updateWriteBar();
-  if (m === 'type') setTimeout(() => writeText.focus({ preventScroll: true }), 50);
-  if (save && settings.writeMode !== m) { settings.writeMode = m; db.set('settings', settings).catch(() => {}); }
+// ---- text boxes, typed or dictated, anywhere on the page ----
+function placeText(t) { t.el.style.left = t.x + 'px'; t.el.style.top = t.y + 'px'; t.el.style.width = t.w + 'px'; }
+function addTextBox(x, y, text = '') {
+  const w = Math.max(200, Math.min(560, cvPage.clientWidth - x - 28));
+  const el = document.createElement('div');
+  el.className = 'tbox'; el.contentEditable = 'true'; el.spellcheck = true; el.setAttribute('role', 'textbox'); el.setAttribute('aria-label', 'Typed thought');
+  el.textContent = text;
+  const t = { id: uid(), x: Math.max(16, x - 6), y: Math.max(16, y - 16), w, el };
+  placeText(t); textLayer.append(el); texts.push(t);
+  el.addEventListener('input', () => { growPage(t.y + el.offsetHeight); updateWriteBar(); });
+  el.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('file').click(); } });
+  el.addEventListener('blur', () => setTimeout(() => { if (!el.textContent.trim() && document.activeElement !== el && !t.dictating) removeText(t); }, 120));
+  setTimeout(() => el.focus({ preventScroll: true }), 30);
+  $('writeHint').classList.add('gone'); updateWriteBar();
+  return t;
 }
+function removeText(t) { t.el.remove(); texts = texts.filter(x => x !== t); updateWriteBar(); }
+const textContentOf = () => texts.map(t => ({ x: t.x, y: t.y, w: t.w, h: t.el.offsetHeight, text: t.el.innerText.trim() })).filter(t => t.text);
+
 function updateWriteBar() {
-  const has = writeMode === 'type' ? !!writeText.value.trim() : page.hasInk;
-  document.querySelector('.w-bar').classList.toggle('empty', !has && !(writeMode === 'pen' && page.past.length));
-  $('writeHint').classList.toggle('gone', writeMode === 'type' || page.hasInk);
-  $('pagePens').hidden = writeMode === 'type';
+  const has = page.hasInk || texts.some(t => t.el.textContent.trim());
+  $('file').classList.toggle('dim', !has);
+  $('writeHint').classList.toggle('gone', has || texts.length > 0);
 }
-$('modePen').onclick = () => setWriteMode('pen');
-$('modeType').onclick = () => setWriteMode('type');
-writeText.addEventListener('input', () => { clearedText = null; updateWriteBar(); });
-writeText.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('file').click(); } });
 
-$('undo').onclick = () => page.undo();
-$('clearPage').onclick = () => {
-  if (writeMode === 'type') {
-    if (!writeText.value.trim()) { if (clearedText) { writeText.value = clearedText; clearedText = null; updateWriteBar(); } return; }
-    clearedText = writeText.value; writeText.value = ''; updateWriteBar();
-    toast('cleared · tap the bin again to bring it back');
+// ---- the fold toolbar: tap a tool, tap it again to unfold its options ----
+const fold = $('fold');
+function setTool(t) {
+  curTool = t;
+  if (t === 'pen') { page.tool = 'pen'; page.color = penColor; }
+  else if (t === 'marker') { page.tool = 'pen'; page.color = markerColor; }
+  else page.tool = t;
+  for (const b of fold.querySelectorAll('.ft[data-tool]')) b.classList.toggle('on', b.dataset.tool === t);
+  if (t !== 'lasso') page.clearSelection();
+  textLayer.classList.toggle('text-tool', t === 'text');
+  for (const sw of fold.querySelectorAll('.sw-c')) sw.classList.toggle('on', +sw.dataset.c === (sw.classList.contains('hl') ? markerColor : penColor));
+  fold.querySelector('[data-tool="pen"] .ft-dot').style.background = PEN_DOT[penColor];
+  fold.querySelector('[data-tool="marker"] .ft-dot').style.background = PEN_DOT[markerColor];
+}
+const PEN_DOT = { 0: 'var(--ink)', 1: '#0A84FF', 2: '#FF453A', 5: '#FFD60A', 6: '#7EDC6F' };
+function unfold(t) {
+  for (const s of fold.querySelectorAll('.ft-sub')) s.classList.toggle('open', s.dataset.for === t && !s.classList.contains('open'));
+}
+for (const b of fold.querySelectorAll('.ft[data-tool]')) b.onclick = () => {
+  const t = b.dataset.tool, hasSub = !!fold.querySelector(`.ft-sub[data-for="${t}"]`);
+  if (curTool === t && hasSub) unfold(t);
+  else { setTool(t); unfold(null); }
+  if (t === 'text' && !texts.length) addTextBox(64, cvScroll.scrollTop + 120);
+};
+for (const sw of fold.querySelectorAll('.sw-c')) sw.onclick = () => {
+  const c = +sw.dataset.c;
+  if (sw.classList.contains('hl')) { markerColor = c; setTool('marker'); } else { penColor = c; setTool('pen'); }
+  setTimeout(() => unfold(null), 160);
+};
+
+// ---- dictation: Claude's dictation where offered, the browser's speech engine, or the keyboard's mic ----
+let dictation = null, listening = null;
+if (window.claude?.use) window.claude.use('dictation').then(d => { dictation = d; }).catch(() => {});
+$('ftMic').onclick = () => {
+  if (listening) { listening.stop?.(); return; }
+  const active = texts.find(t => t.el === document.activeElement);
+  const t = active || addTextBox(64, cvScroll.scrollTop + 120);
+  const append = (txt, final) => {
+    const base = t.base ?? t.el.textContent;
+    t.el.textContent = (base ? base + ' ' : '') + txt;
+    if (final) t.base = t.el.textContent; updateWriteBar();
+  };
+  const stopUI = () => { listening = null; t.dictating = false; $('ftMic').classList.remove('live'); };
+  if (dictation) {
+    t.dictating = true; $('ftMic').classList.add('live');
+    dictation.start().catch(() => { stopUI(); toast('dictation is off · tap the mic on your keyboard instead'); });
+    dictation.onPartial?.(({ text }) => append(text, false));
+    dictation.onFinal?.(({ text }) => append(text, true));
+    dictation.onState?.(({ state }) => { if (state === 'idle') stopUI(); });
+    listening = { stop: () => dictation.stop() };
     return;
   }
-  if (page.clear()) toast('page cleared · undo brings it back');
+  const SR = !window.claude && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  if (SR) {
+    const rec = new SR(); rec.continuous = true; rec.interimResults = true;
+    rec.onresult = e => { let fin = '', tmp = ''; for (const r of e.results) (r.isFinal ? (fin += r[0].transcript) : (tmp += r[0].transcript)); t.base = undefined; append((fin + ' ' + tmp).trim(), false); };
+    rec.onend = () => { t.base = t.el.textContent; stopUI(); };
+    rec.onerror = () => { stopUI(); toast('couldn\'t start dictation · tap the mic on your keyboard'); };
+    t.dictating = true; $('ftMic').classList.add('live'); rec.start(); listening = rec; return;
+  }
+  t.el.focus();
+  toast('tap the microphone on your keyboard to dictate');
+};
+
+// ---- undo, clear, keep ----
+$('undo').onclick = () => {
+  if (page.undo()) return;
+  if (clearedTexts) { for (const t of clearedTexts) { textLayer.append(t.el); texts.push(t); } clearedTexts = null; updateWriteBar(); }
+};
+$('clearPage').onclick = () => {
+  const had = page.clear();
+  if (texts.length) { clearedTexts = texts; for (const t of texts) t.el.remove(); texts = []; }
+  if (had || clearedTexts) toast('page cleared · undo brings it back');
+  updateWriteBar();
 };
 
 let pageKeeping = false;
@@ -160,20 +242,37 @@ $('file').onclick = async () => {
   try { await keepPage(); } finally { pageKeeping = false; }
 };
 async function keepPage() {
-  if (writeMode === 'type') {
-    const v = writeText.value.trim();
-    if (!v) return;
-    try { await addTextNote(v); } catch (e) { console.error(e); toast(`couldn't save · ${saveError(e)}`, 5000); return; }
-    writeText.value = ''; clearedText = null; updateWriteBar(); writeText.focus({ preventScroll: true });
-    return;
-  }
-  if (!page.hasInk) return;
-  try { await addInkNote(page.strokes); }
-  catch (e) { console.error(e); toast(`couldn't save · ${saveError(e)}`, 5000); return; } // the ink stays on the page
-  // Let the page clear with a small exhale.
-  page.take(); // clear at once so a second tap can't keep it again
+  const tx = textContentOf();
+  if (!page.hasInk && !tx.length) return;
+  try {
+    if (page.hasInk) await addInkNote(page.strokes, tx);
+    else await addTextNote(tx.map(t => t.text).join('\n\n'));
+  } catch (e) { console.error(e); toast(`couldn't save · ${saveError(e)}`, 5000); return; } // your page stays as it is
+  page.take(); page.clearSelection();
+  for (const t of texts) t.el.remove(); texts = []; clearedTexts = null;
+  cvPage.style.height = PAGE_MIN() + 'px'; cvScroll.scrollTop = 0;
   paper.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
+  updateWriteBar(); writeSrcLabel();
 }
+
+// ---- what this page is about: a source from your library, or a question you're exploring ----
+function writeSrcLabel() {
+  const lbl = $('writeSrcText');
+  if (pendingDive) lbl.textContent = `Exploring · ${pendingDive.text}`;
+  else if (settings.source) lbl.textContent = settings.source;
+  else lbl.textContent = 'Add what you’re reading';
+  $('writeSrc').classList.toggle('set', !!(pendingDive || settings.source));
+}
+$('writeSrc').onclick = () => {
+  const pop = $('srcPop'); pop.hidden = !pop.hidden;
+  if (!pop.hidden) { $('srcPopInput').value = ''; setTimeout(() => $('srcPopInput').focus(), 30); }
+};
+$('srcPopSet').onclick = async () => {
+  const v = $('srcPopInput').value.trim(); if (!v) return;
+  await addSource(v); $('srcPop').hidden = true; writeSrcLabel();
+};
+$('srcPopInput').onkeydown = e => { if (e.key === 'Enter') $('srcPopSet').click(); if (e.key === 'Escape') $('srcPop').hidden = true; };
+$('srcPopClear').onclick = async () => { pendingDive = null; await clearSource(); $('srcPop').hidden = true; writeSrcLabel(); };
 
 // Notes carry what you were reading or working on (from the Library), and any deep dive you were exploring.
 function noteContext() {
@@ -191,10 +290,10 @@ async function finishDive() {
   pendingDive = null;
 }
 
-async function addInkNote(strokes) {
-  const n = normalize(strokes), ctx0 = noteContext();
+async function addInkNote(strokes, typed = []) {
+  const n = normalize(strokes, 12, typed), ctx0 = noteContext();
   const note = {
-    id: uid(), created: Date.now(), kind: 'ink', strokes: n.strokes, w: n.w, h: n.h,
+    id: uid(), created: Date.now(), kind: 'ink', strokes: n.strokes, texts: n.texts, w: n.w, h: n.h,
     rung: 1, due: null, reps: [], todos: [], questions: [],
     status: 'pending', text: '', summary: '', cluster: '', links: [], ...ctx0,
   };
@@ -654,11 +753,12 @@ function showWeb(area) {
   }
   web.heat(0.3);
 }
-function showWrite(mode) {
-  closeSheets(); showView('write');
-  setWriteMode(typeof mode === 'string' ? mode : writeMode, typeof mode === 'string');
-  const src = settings.source || '';
-  $('writeSrc').hidden = !src; $('writeSrc').textContent = src;
+function showWrite() {
+  closeSheets(); showView('write'); $('srcPop').hidden = true;
+  requestAnimationFrame(() => page.resize());
+  writeSrcLabel(); setTool(curTool); updateWriteBar();
+  // No Pencil on this device yet (a laptop): start with a text box ready to type into.
+  if (!page.penSeen && matchMedia('(hover: hover) and (pointer: fine)').matches && !texts.length && !page.hasInk) { setTool('text'); addTextBox(64, 110); }
 }
 $('toWeb').onclick = showHome;
 $('toWrite').onclick = showHome;
@@ -858,8 +958,8 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     inkColor: () => inkColor(),
     setDive,
     currentDive: () => pendingDive,
-    openWriteText: text => { showWrite('type'); writeText.value = text; updateWriteBar(); writeText.focus(); },
-    openWriteWith: strokes => { showWrite('pen'); page.load(strokes); },
+    openWriteText: text => { showWrite(); addTextBox(64, 110, text); },
+    openWriteWith: strokes => { showWrite(); page.load(strokes); },
     applyType,
     showHome, showWrite, showWeb,
     openSheet,
@@ -867,7 +967,6 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
     toast,
   });
   retheme(); // paper, ink and cards follow the Appearance setting
-  setWriteMode(settings.writeMode || (matchMedia('(hover: hover) and (pointer: fine)').matches ? 'type' : 'pen'), false);
 
   // Live updates: what you write on one device appears on the others that are open.
   let redraw = 0;

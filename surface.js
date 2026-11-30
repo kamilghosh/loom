@@ -13,6 +13,7 @@ export class InkSurface {
     this.strokes = []; this.past = [];
     this.tool = 'pen'; this.color = 0;
     this.live = null; this.erasing = null;
+    this.lasso = null; this.sel = null; this.moving = null; // organize: lasso, then drag what you caught
     this.penSeen = false; this.lastPenAt = 0;
     this.touches = new Map(); this.pinchStart = 0;
     this.w = 0; this.h = 0; this.rect = null;
@@ -50,6 +51,48 @@ export class InkSurface {
     this.ctx.drawImage(this.cache, 0, 0);
     this.ctx.setTransform(d, 0, 0, d, 0, 0);
     if (this.live) { setupInk(this.ctx, this.o.inkColor()); drawStroke(this.ctx, this.live.s, pred); }
+    const c = this.ctx;
+    if (this.lasso && this.lasso.length > 1) {
+      c.save(); c.strokeStyle = '#0A84FF'; c.lineWidth = 1.5; c.setLineDash([5, 5]); c.fillStyle = 'rgba(10,132,255,.06)';
+      c.beginPath(); this.lasso.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fill(); c.stroke(); c.restore();
+    }
+    if (this.sel?.box) {
+      const b = this.sel.box;
+      c.save(); c.strokeStyle = '#0A84FF'; c.lineWidth = 1.5; c.setLineDash([6, 4]); c.fillStyle = 'rgba(10,132,255,.05)';
+      c.beginPath(); c.roundRect(b.x0 - 8, b.y0 - 8, b.x1 - b.x0 + 16, b.y1 - b.y0 + 16, 10); c.fill(); c.stroke(); c.restore();
+    }
+  }
+
+  clearSelection() { if (this.sel || this.lasso) { this.sel = null; this.lasso = null; this.present(); this.o.onSelect?.(null); } }
+
+  finishLasso() {
+    const poly = this.lasso; this.lasso = null;
+    if (!poly || poly.length < 3) { this.sel = null; this.present(); return; }
+    const inside = (x, y) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
+    const idx = [];
+    this.strokes.forEach((s, i) => { const hit = s.pts.filter(p => inside(p[0], p[1])).length; if (hit >= Math.max(1, s.pts.length * .5)) idx.push(i); });
+    const texts = this.o.pickTexts?.(inside) || [];
+    if (!idx.length && !texts.length) { this.sel = null; this.present(); return; }
+    this.sel = { idx, texts }; this.sel.box = this.selBox(); this.present(); this.o.onSelect?.(this.sel);
+  }
+
+  selBox() {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const i of this.sel.idx) for (const [x, y] of this.strokes[i].pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    for (const r of this.sel.texts.map(id => this.o.textRect?.(id)).filter(Boolean)) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
+    return { x0, y0, x1, y1 };
+  }
+
+  moveSelection(dx, dy) {
+    if (!this.moving.snapped) {
+      this.snapshot(); this.moving.snapped = true;
+      // copy the moved strokes so undo keeps the originals
+      for (const i of this.sel.idx) this.strokes[i] = { ...this.strokes[i], pts: this.strokes[i].pts.map(p => p.slice()) };
+    }
+    for (const i of this.sel.idx) for (const p of this.strokes[i].pts) { p[0] += dx; p[1] += dy; }
+    if (this.sel.texts.length) this.o.moveTexts?.(this.sel.texts, dx, dy);
+    const b = this.sel.box; b.x0 += dx; b.x1 += dx; b.y0 += dy; b.y1 += dy;
+    this.redraw();
   }
 
   snapshot() { this.past.push(this.strokes.slice()); if (this.past.length > 60) this.past.shift(); }
@@ -91,9 +134,17 @@ export class InkSurface {
         if (this.live && this.live.type !== 'pen') { this.live = null; this.present(); } // the Pencil wins over a palm
         this.touches.clear(); this.pinchStart = 0;
       }
-      if (this.canDraw(e) && !this.live && !this.erasing) {
+      if (this.canDraw(e) && !this.live && !this.erasing && !this.lasso && !this.moving) {
         this.rect = cv.getBoundingClientRect();
         try { cv.setPointerCapture(e.pointerId); } catch {}
+        const [px, py] = this.pt(e);
+        if (this.tool === 'text') { this.o.onTextTap?.(px, py); return; }
+        if (this.tool === 'lasso') {
+          const b = this.sel?.box;
+          if (b && px > b.x0 - 12 && px < b.x1 + 12 && py > b.y0 - 12 && py < b.y1 + 12) { this.moving = { id: e.pointerId, last: [px, py], snapped: false }; return; }
+          this.sel = null; this.o.onSelect?.(null); this.lasso = [[px, py]]; this.lassoId = e.pointerId; this.present(); return;
+        }
+        if (this.sel) this.clearSelection();
         this.o.onStart?.();
         if (this.tool === 'eraser') { this.erasing = { id: e.pointerId, snapped: false }; this.eraseAt(e); return; }
         this.live = { id: e.pointerId, type: e.pointerType, s: { w: BASE_WIDTH, pts: [] } };
@@ -108,6 +159,11 @@ export class InkSurface {
     });
     cv.addEventListener('pointermove', e => {
       if (this.erasing && e.pointerId === this.erasing.id) { this.eraseAt(e); return; }
+      if (this.lasso && e.pointerId === this.lassoId) { this.lasso.push(this.pt(e)); this.present(); return; }
+      if (this.moving && e.pointerId === this.moving.id) {
+        const [x, y] = this.pt(e), [lx, ly] = this.moving.last; this.moving.last = [x, y];
+        this.moveSelection(x - lx, y - ly); return;
+      }
       if (this.live && e.pointerId === this.live.id) {
         const evs = e.getCoalescedEvents?.() || [];
         (evs.length ? evs : [e]).forEach(ev => this.addPoint(ev));
@@ -126,6 +182,8 @@ export class InkSurface {
     });
     const end = e => {
       if (this.erasing && e.pointerId === this.erasing.id) { this.erasing = null; return; }
+      if (this.lasso && e.pointerId === this.lassoId) { this.finishLasso(); return; }
+      if (this.moving && e.pointerId === this.moving.id) { this.moving = null; this.changed(); return; }
       if (this.live && e.pointerId === this.live.id) {
         if (e.type === 'pointerup') this.addPoint(e);
         if (this.live.s.pts.length) { this.snapshot(); this.strokes.push(this.live.s); setupInk(this.cctx, this.o.inkColor()); drawStroke(this.cctx, this.live.s); }

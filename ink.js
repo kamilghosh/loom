@@ -125,12 +125,29 @@ export function bounds(strokes) {
 }
 
 // Move strokes so their bounding box starts at (pad, pad). Returns { strokes, w, h }.
-export function normalize(strokes, pad = 12) {
-  const b = bounds(strokes);
+// Text boxes typed or dictated onto the canvas: { x, y, w, h, text } in page coordinates.
+export const TEXT_FONT = '400 20px "New York", "Iowan Old Style", Georgia, serif';
+export const TEXT_LH = 28;
+
+export function normalize(strokes, pad = 12, texts = []) {
+  const b = bounds(strokes.length ? strokes : [{ pts: [[texts[0]?.x || 0, texts[0]?.y || 0]] }]);
+  for (const t of texts) { b.x0 = Math.min(b.x0, t.x); b.y0 = Math.min(b.y0, t.y); b.x1 = Math.max(b.x1, t.x + t.w); b.y1 = Math.max(b.y1, t.y + t.h); }
+  b.w = b.x1 - b.x0; b.h = b.y1 - b.y0;
   const out = strokes.map(s => ({ w: s.w, ...(s.c ? { c: s.c } : {}), pts: s.pts.map(([x, y, p]) => [
     Math.round((x - b.x0 + pad) * 10) / 10, Math.round((y - b.y0 + pad) * 10) / 10, Math.round(p * 100) / 100,
   ]) }));
-  return { strokes: out, w: b.w + pad * 2, h: b.h + pad * 2 };
+  const tx = texts.map(t => ({ x: Math.round(t.x - b.x0 + pad), y: Math.round(t.y - b.y0 + pad), w: Math.round(t.w), h: Math.round(t.h), text: t.text }));
+  return { strokes: out, texts: tx, w: b.w + pad * 2, h: b.h + pad * 2 };
+}
+
+function wrapText(ctx, text, width) {
+  const lines = [];
+  for (const para of String(text).split('\n')) {
+    let line = '';
+    for (const w of para.split(/\s+/)) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > width && line) { lines.push(line); line = w; } else line = t; }
+    lines.push(line);
+  }
+  return lines;
 }
 
 // Render a note's strokes into a canvas no larger than maxW x maxH (device pixels).
@@ -144,5 +161,9 @@ export function renderNote(note, { maxW = 600, maxH = 400, color = '#1d1d1b', bg
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   setupInk(ctx, color);
   note.strokes.forEach(s => drawStroke(ctx, s));
+  if (note.texts?.length) {
+    ctx.font = TEXT_FONT; ctx.fillStyle = color; ctx.textBaseline = 'top';
+    for (const t of note.texts) wrapText(ctx, t.text, t.w).forEach((l, i) => ctx.fillText(l, t.x, t.y + 4 + i * TEXT_LH));
+  }
   return c;
 }

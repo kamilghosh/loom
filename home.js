@@ -637,6 +637,10 @@ export async function nameSourceFromNote(sourceId, title) {
   renderLibrary(); renderWriteLabel();
 }
 
+// Used by the canvas's source chip.
+export async function addSource(v) { const it = await addToLibrary(v); if (it) ctx.toast(`writing about ${it.title}`); return it; }
+export async function clearSource() { await setCurrent(null); }
+
 async function setCurrent(item) {
   await ctx.saveSettings(item ? { source: item.title, sourceId: item.id } : { source: '', sourceId: '' });
   renderWriteLabel(); renderLibrary();
@@ -690,6 +694,7 @@ const startHeight = () => (innerWidth >= 700 ? 280 : 220);
 function cardHeight() { return Math.max(startHeight(), Math.min(640, parseInt($('wcInk').style.height) || startHeight())); }
 
 function renderWriteLabel() {
+  if (!$('wcLabel')) return;
   const s = ctx.settings(), dive = ctx.currentDive?.();
   const lbl = $('wcLabel'), clr = $('wcClear');
   const fg = FOCUS_ON && goals.find(g => g.id === s.focusGoal && !g.done);
@@ -719,11 +724,7 @@ function updateCardHint() {
   $('wcKeep').classList.toggle('dim', empty);
 }
 
-function focusWriteCard() {
-  $('writeCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  if (cardMode === 'type') setTimeout(() => $('qt').focus({ preventScroll: true }), 350);
-  $('writeCard').animate([{ boxShadow: '0 0 0 0 rgba(10,132,255,.0)' }, { boxShadow: '0 0 0 4px rgba(10,132,255,.45)' }, { boxShadow: '0 0 0 0 rgba(10,132,255,0)' }], { duration: 900 });
-}
+function focusWriteCard() { ctx.showWrite(); } // questions are answered on the canvas
 
 function autosize(t) { t.style.height = 'auto'; t.style.height = Math.max(120, Math.min(420, t.scrollHeight)) + 'px'; }
 
@@ -1167,7 +1168,7 @@ async function renderAgenda() {
 }
 
 function explore(d) {
-  $('agendaSheet')?.classList.add('hidden');
+  $('agendaSheet')?.classList.add('hidden'); $('threadSheet')?.classList.add('hidden');
   if (d.idx === -2) d = { ...d, idx: -3 }; // Loom's own question: answering it links back, nothing to tick
   ctx.setDive(d.noteId ? d : { ...d, noteId: null });
   renderWriteLabel(); focusWriteCard();
@@ -1180,32 +1181,122 @@ function syncSettingsUI() {
   for (const b of document.querySelectorAll('[data-look]')) b.classList.toggle('on', b.dataset.look === (s.appearance || 'auto'));
 }
 
+// ---------- the Anki block: the month, your threads, what's due ----------
+let mY = new Date().getFullYear(), mM = new Date().getMonth();
+const LV_LIGHT = ['', '#cfe9c9', '#9fd696', '#5fbf5a', '#2f9e43'];
+const LV_DARK = ['', '#1f4a2a', '#2c6b3a', '#3f9a4f', '#5fcf6a'];
+
+function streak(stats) {
+  let n = 0, t = startOfDay(Date.now());
+  if (!stats.get(dayKey(t))) t -= DAY; // today can still be empty without breaking the streak
+  while (stats.get(dayKey(t))) { n++; t -= DAY; }
+  return n;
+}
+
+function renderAnki() {
+  if (!$('akGrid')) return;
+  const stats = dayStats(), dk = isDarkHome(), LV = dk ? LV_DARK : LV_LIGHT, today = startOfDay(Date.now());
+  $('mLabel').textContent = new Date(mY, mM, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const g = $('akGrid'); g.innerHTML = '';
+  const lead = new Date(mY, mM, 1).getDay(), days = new Date(mY, mM + 1, 0).getDate();
+  for (let i = 0; i < lead; i++) g.append(el('span'));
+  let thought = 0;
+  for (let d = 1; d <= days; d++) {
+    const t = new Date(mY, mM, d).getTime(), s = stats.get(dayKey(t));
+    const c = el('button', 'ak-d'); c.append(el('b', null, String(d)));
+    if (t > today) c.classList.add('fut');
+    else if (s) { thought++; c.style.background = LV[s.lv]; if (s.lv >= 3) c.classList.add('deep'); }
+    if (t === today) c.classList.add('today');
+    c.setAttribute('aria-label', dayCaption(t, s));
+    c.onclick = () => { $('akCap').textContent = dayCaption(t, s); if (s?.list?.length) ctx.openSheet(s.list[0]); };
+    g.append(c);
+  }
+  const total = ctx.notes().length, st = streak(stats);
+  $('akStats').innerHTML = '';
+  for (const [n, l] of [[thought, `day${thought === 1 ? '' : 's'} thought this month`], [st, `day streak`], [total, `note${total === 1 ? '' : 's'} kept`]]) {
+    const sp = el('span'); sp.append(el('b', null, String(n)), document.createTextNode(' ' + l)); $('akStats').append(sp);
+  }
+  // threads, Anki deck style
+  const rows = $('akRows'); rows.innerHTML = '';
+  const list = threads();
+  if (!list.length) rows.append(el('p', 'ak-empty', 'Write your first thought and Loom will start sorting it into threads here.'));
+  for (const t of list) {
+    const rev = t.notes.filter(n => isRemember(n) && n.due && n.due <= Date.now()).length;
+    const ask = t.notes.reduce((x, n) => x + (n.ask ? 1 : 0) + (n.questions || []).filter(q => !q.done).length, 0);
+    const todo = t.notes.reduce((x, n) => x + (n.todos || []).filter(q => !q.done).length + (n.type === 'todo' && !n.done && !(n.todos || []).length ? 1 : 0), 0);
+    const r = el('button', 'ak-row');
+    const nm = el('span', 'ak-nm'); nm.append(el('span', 'ak-title', t.title), el('span', 'ak-sub', `${t.kind || 'Area'} · ${t.notes.length} note${t.notes.length > 1 ? 's' : ''}`));
+    r.append(nm);
+    for (const [v, cls] of [[rev, 'r'], [ask, 'q'], [todo, 't']]) r.append(el('span', 'ak-c ' + (v ? cls : 'z'), String(v)));
+    r.onclick = () => openThread(t.key);
+    rows.append(r);
+  }
+  const d = due().length;
+  $('akReview').textContent = d ? `Review ${d}` : 'Nothing to review';
+  $('akReview').classList.toggle('dim', !d);
+}
+
+function openThread(key) {
+  const t = threads().find(x => x.key === key); if (!t) return;
+  const body = $('threadBody'); body.innerHTML = '';
+  body.append(threadCard(t));
+  const list = el('div', 'thr-notes');
+  list.append(el('p', 'thc-wl', 'Notes'));
+  for (const n of t.notes) {
+    const b = el('button', 'thr-note');
+    b.append(el('span', 'thr-when', new Date(n.created).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })),
+      el('span', 'thr-text', ((n.text || '').replace(/\s+/g, ' ').trim() || (n.status === 'pending' ? 'Loom is reading this…' : 'A handwritten note')).slice(0, 160)));
+    b.onclick = () => { $('threadSheet').classList.add('hidden'); ctx.openSheet(n); };
+    list.append(b);
+  }
+  body.append(list);
+  $('threadSheet').classList.remove('hidden');
+}
+
+// ---------- weather (the standalone version only: inside Claude the page can't reach outside data) ----------
+const WMO = { 0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Cloudy', 45: 'Fog', 48: 'Fog', 51: 'Drizzle', 53: 'Drizzle', 55: 'Drizzle', 61: 'Rain', 63: 'Rain', 65: 'Heavy rain', 71: 'Snow', 73: 'Snow', 75: 'Heavy snow', 80: 'Showers', 81: 'Showers', 82: 'Showers', 95: 'Thunder' };
+async function loadWeather() {
+  if (window.claude || !navigator.geolocation) return;
+  try {
+    const cached = JSON.parse(localStorage.getItem('loomWeather') || 'null');
+    if (cached && Date.now() - cached.at < 30 * 60e3) return showWeather(cached);
+  } catch {}
+  navigator.geolocation.getCurrentPosition(async pos => {
+    try {
+      const lat = pos.coords.latitude.toFixed(2), lon = pos.coords.longitude.toFixed(2);
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code`);
+      const j = await r.json();
+      const w = { at: Date.now(), temp: Math.round(j.current.temperature_2m), code: j.current.weather_code };
+      try { localStorage.setItem('loomWeather', JSON.stringify(w)); } catch {}
+      showWeather(w);
+    } catch {}
+  }, () => {}, { maximumAge: 30 * 60e3, timeout: 8000 });
+}
+function showWeather(w) { $('hWeather').textContent = `${w.temp}° · ${WMO[w.code] || ''}`; $('hWeather').hidden = false; }
+
 // ---------- public ----------
 export function refresh() {
   if (!ctx) return;
   const d = new Date();
-  const first = ctx.notes().reduce((m, n) => Math.min(m, n.created), Date.now());
-  const edition = Math.floor((startOfDay(Date.now()) - startOfDay(first)) / DAY) + 1;
-  $('hDate').textContent = `${d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })} · Edition ${edition}`;
-  const today = startOfDay(Date.now()), all = ctx.notes();
-  const written = all.filter(n => startOfDay(n.created) === today).length, dueN = due().length;
-  const open = diveItems().length, todo = todoItems().filter(t => !t.done).length;
-  const bits = [written ? `${written} thought${written > 1 ? 's' : ''} today` : 'Nothing written yet today'];
-  if (dueN) bits.push(`${dueN} to review`); if (open) bits.push(`${open} open question${open > 1 ? 's' : ''}`); if (todo) bits.push(`${todo} to do`);
-  if ($('hSummary')) $('hSummary').textContent = bits.join('  ·  ');
-  renderFocus(); renderGrid(); renderLibrary(); renderAgenda(); renderWriting(); renderGlance(); renderWriteLabel(); drawRing(); if (card) updateCardHint();
+  $('hDay').textContent = d.toLocaleDateString(undefined, { weekday: 'long' });
+  $('hDate').textContent = d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+  renderAnki();
 }
 
-export function refreshPanels() { if (ctx) { Promise.all([loadLibrary(), loadGoals()]).then(() => { renderFocus(); renderLibrary(); renderAgenda(); renderWriteLabel(); }); renderHard(); } }
-export async function reloadWall() { if (!ctx) return; if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage(); paintWall(); syncSettingsUI(); renderGrid(); }
+export function refreshPanels() { if (ctx) { Promise.all([loadLibrary(), loadGoals()]).then(() => renderAnki()); renderHard(); } }
+export async function reloadWall() { if (!ctx) return; if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage(); paintWall(); syncSettingsUI(); renderAnki(); }
 
-export function onResize() { if (ctx) { paintWall(); renderGrid(); card?.resize(); } }
-export function onTheme() { if (ctx) { miniCache.clear(); paintWall(); renderGrid(); card?.redraw(); } }
+export function onResize() { if (ctx) { paintWall(); } }
+export function onTheme() { if (ctx) { miniCache.clear(); paintWall(); renderAnki(); } }
 
 export async function initHome(c) {
   ctx = c;
-  view = ctx.settings().calView || 'year';
-  for (const b of document.querySelectorAll('#hSeg span')) b.onclick = () => { view = b.dataset.v; ctx.saveSettings({ calView: view }); renderGrid(); };
+  $('openCanvas').onclick = () => ctx.showWrite();
+  $('akReview').onclick = startReps;
+  $('mPrev').onclick = () => { mM--; if (mM < 0) { mM = 11; mY--; } renderAnki(); };
+  $('mNext').onclick = () => { mM++; if (mM > 11) { mM = 0; mY++; } renderAnki(); };
+  for (const id of ['threadSheet', 'agendaSheet']) $(id).addEventListener('click', e => { if (e.target.id === id) { $(id).classList.add('hidden'); refresh(); } });
+  addEventListener('keydown', e => { if (e.key === 'Escape') for (const id of ['threadSheet', 'agendaSheet']) $(id).classList.add('hidden'); });
   for (const b of document.querySelectorAll('#agSeg [data-a]')) b.onclick = () => { agTab = b.dataset.a; renderAgenda(); };
   $('tbReps').onclick = startReps;
   $('repClose').onclick = closeReps;
@@ -1219,17 +1310,10 @@ export async function initHome(c) {
   };
   $('wallFile').onchange = e => { const f = e.target.files[0]; if (f) setWallFromFile(f).catch(() => ctx.toast('couldn\'t use that image')); e.target.value = ''; };
   for (const b of document.querySelectorAll('[data-look]')) b.onclick = async () => {
-    await ctx.saveSettings({ appearance: b.dataset.look }); paintWall(); renderGrid(); syncSettingsUI(); ctx.onAppearance?.();
+    await ctx.saveSettings({ appearance: b.dataset.look }); paintWall(); renderAnki(); syncSettingsUI(); ctx.onAppearance?.();
   };
   if ((ctx.settings().wallpaper || 'bloom') === 'image') await loadWallImage();
   paintWall(); syncSettingsUI();
   await Promise.all([loadLibrary(), loadGoals()]);
-  applyOrder(); bindDrag();
-  $('writingMore').onclick = () => { threadsShown += 6; renderWriting(); };
-  for (const t of document.querySelectorAll('.glance .tile')) t.onclick = () => openAgenda(t.dataset.open);
-  $('agendaSheet').addEventListener('click', e => { if (e.target.id === 'agendaSheet') { $('agendaSheet').classList.add('hidden'); refresh(); } });
-  addEventListener('keydown', e => { if (e.key === 'Escape' && !$('agendaSheet').classList.contains('hidden')) { $('agendaSheet').classList.add('hidden'); refresh(); } });
-  initWriteCard();
-  spinRing();
-  refresh(); renderHard();
+  refresh(); renderHard(); loadWeather();
 }
