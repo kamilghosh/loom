@@ -143,7 +143,7 @@ function dayCaption(t, s) {
   return `${label} · ${areas || 'unsorted'} · ${parts.join(', ')}${s.notes ? ' · tap to open' : ''}`;
 }
 
-const shown = s => s && (ctx.settings().focusGoal ? s.list.some(n => (n.goalIds || []).includes(ctx.settings().focusGoal)) : (!focusArea || s.areas[focusArea]));
+const shown = s => s && (focusGoalId() ? s.list.some(n => (n.goalIds || []).includes(ctx.settings().focusGoal)) : (!focusArea || s.areas[focusArea]));
 // Calendar style: a glowing blue wall with a black grid (default), or plain glass.
 const blueCal = () => false;
 const inkRGB = () => isDarkHome() ? '245,245,247' : '29,29,31';
@@ -472,9 +472,10 @@ async function renderHard() {
 const GOAL_RGB = ['255,159,10', '255,55,95', '191,90,242', '48,209,88', '64,200,224', '94,92,230', '172,142,104', '0,199,190'];
 let goals = [];
 export const getGoals = () => goals;
-const activeGoals = () => goals.filter(g => !g.done).sort((a, b) => (b.stars - a.stars) || (a.created - b.created));
+const activeGoals = () => goals.filter(g => FOCUS_ON && !g.done).sort((a, b) => (b.stars - a.stars) || (a.created - b.created));
 const goalColor = g => GOAL_RGB[Math.max(0, goals.indexOf(g)) % GOAL_RGB.length];
-const focusGoalId = () => ctx.settings().focusGoal || null;
+const FOCUS_ON = false; // Focus goals are paused for now
+const focusGoalId = () => (FOCUS_ON && ctx.settings().focusGoal) || null;
 const goalNotes = g => ctx.notes().filter(n => (n.goalIds || []).includes(g.id));
 
 async function loadGoals() { const v = await ctx.db.get('goals').catch(() => null); goals = Array.isArray(v?.items) ? v.items : []; }
@@ -681,7 +682,7 @@ function cardHeight() { return Math.max(startHeight(), Math.min(640, parseInt($(
 function renderWriteLabel() {
   const s = ctx.settings(), dive = ctx.currentDive?.();
   const lbl = $('wcLabel'), clr = $('wcClear');
-  const fg = goals.find(g => g.id === s.focusGoal && !g.done);
+  const fg = FOCUS_ON && goals.find(g => g.id === s.focusGoal && !g.done);
   if (dive) { lbl.textContent = `Exploring · ${dive.text}`; clr.hidden = false; clr.onclick = () => { ctx.setDive(null); renderWriteLabel(); }; }
   else if (fg) { lbl.textContent = `Toward · ${fg.text}${s.source ? ' · ' + s.source : ''}`; clr.hidden = false; clr.onclick = () => setFocusGoal(null); }
   else if (s.source) {
@@ -884,7 +885,7 @@ export function onTheme() { if (ctx) { miniCache.clear(); paintWall(); renderGri
 
 export async function initHome(c) {
   ctx = c;
-  view = ctx.settings().calView || 'month';
+  view = ctx.settings().calView || 'year';
   for (const b of document.querySelectorAll('#hSeg span')) b.onclick = () => { view = b.dataset.v; ctx.saveSettings({ calView: view }); renderGrid(); };
   for (const b of document.querySelectorAll('#agSeg [data-a]')) b.onclick = () => { agTab = b.dataset.a; renderAgenda(); };
   $('tbReps').onclick = startReps;

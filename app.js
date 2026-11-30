@@ -172,7 +172,6 @@ async function keepPage() {
 // Notes carry what you were reading or working on (from the Library), and any deep dive you were exploring.
 function noteContext() {
   const c = { source: settings.source || '', sourceId: settings.sourceId || '' };
-  if (settings.focusGoal) c.goalIds = [settings.focusGoal]; // writing toward a goal ties the note to it
   if (pendingDive) { c.dive = pendingDive.text; if (pendingDive.noteId) c.links = [{ id: pendingDive.noteId, reason: 'explores a question you raised' }]; }
   return c;
 }
@@ -261,7 +260,7 @@ async function processQueue() {
         if (!note.typeSet) { note.due = null; applyType(note, out.type); }
         if (out.sourceTitle && note.sourceId) nameSourceFromNote(note.sourceId, out.sourceTitle).catch(() => {});
         note.goalIds = [...new Set([...(note.goalIds || []), ...out.goalIds])];
-        if (out.goals.length) addGoals(out.goals, note.id).catch(() => {});
+        // Focus goals are paused: marked goals are no longer pinned from notes.
         placeNear(note);
         await db.putNote(note);
         web.dirty = true; web.heat(0.6); refreshHome();
