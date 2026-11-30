@@ -67,7 +67,12 @@ function paintWall() {
     c.fillStyle = '#121726'; c.fillRect(0, 0, W, H);
     for (let i = 0; i < 380; i++) { c.fillStyle = `rgba(240,236,225,${.15 + R() * .6})`; c.beginPath(); c.arc(R() * W, R() * H, R() * 1.3, 0, 6.283); c.fill(); }
   } else if (kind === 'plain') {
-    c.fillStyle = dk ? '#1c1c1e' : '#e5e5ea'; c.fillRect(0, 0, W, H);
+    // Warm paper with a soft window light from the top left and a fine grain.
+    c.fillStyle = dk ? '#171614' : '#efe9de'; c.fillRect(0, 0, W, H);
+    const light = c.createRadialGradient(W * .15, -H * .1, 0, W * .15, -H * .1, Math.max(W, H) * 1.1);
+    light.addColorStop(0, dk ? 'rgba(255,240,215,.07)' : 'rgba(255,253,247,.9)'); light.addColorStop(1, 'rgba(255,253,247,0)');
+    c.fillStyle = light; c.fillRect(0, 0, W, H);
+    for (let i = 0; i < W * H / 90; i++) { c.fillStyle = dk ? `rgba(255,255,255,${R() * .035})` : `rgba(90,70,40,${R() * .04})`; c.fillRect(R() * W, R() * H, 1, 1); }
   } else { // bloom
     c.fillStyle = dk ? '#0b0d1a' : '#eef0f7'; c.fillRect(0, 0, W, H);
     const blobs = dk
@@ -166,14 +171,14 @@ function drawYear(cv, stats) {
     const idx = Math.round((new Date(year, m, 1) - jan1) / DAY) + off;
     x.fillText(MONTHS[m], Math.floor(idx / 7) * (cell + gap), 11);
   }
-  const empty = dk ? 'rgba(118,118,128,.26)' : 'rgba(118,118,128,.16)';
+  const empty = dk ? 'rgba(255,255,255,.07)' : 'rgba(90,70,40,.075)';
   const cells = [];
   for (let t = jan1.getTime(), i = 0; new Date(t).getFullYear() === year; t = startOfDay(t + DAY * 1.5), i++) {
     const idx = i + off, X = Math.floor(idx / 7) * (cell + gap), Y = top + (idx % 7) * (cell + gap), s = stats.get(dayKey(t));
     cells.push({ X, Y, w: cell, h: cell, t, s });
     const r = Math.max(2, cell / 4);
     x.beginPath(); x.roundRect(X, Y, cell, cell, r);
-    if (t > today) { x.strokeStyle = empty; x.lineWidth = 1; x.stroke(); continue; }
+    if (t > today) { x.fillStyle = dk ? 'rgba(255,255,255,.025)' : 'rgba(90,70,40,.03)'; x.fill(); continue; }
     if (shown(s)) { const fg = goals.find(g => g.id === focusGoalId()), area = focusArea || s.top; x.fillStyle = `rgba(${fg ? goalColor(fg) : area ? areaRGB(area) : '142,142,147'},${.34 + s.lv * .165})`; }
     else x.fillStyle = empty;
     x.fill();
@@ -591,11 +596,16 @@ async function saveLibrary() { await ctx.db.set('library', { items: library }); 
 
 const notesFor = item => ctx.notes().filter(n => (n.sourceId && n.sourceId === item.id) || (!n.sourceId && n.source && n.source === item.title));
 
-function bestLine(list) {
-  const n = list.filter(m => (m.text || '').trim() && !/^\s*\[/.test(m.text)).sort((a, b) => b.created - a.created)[0];
-  if (!n) return '';
-  const first = n.text.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0];
-  return first.length > 140 ? first.slice(0, 137) + '…' : first;
+// A line in your own words worth showing on the card: not the title, not a bare list item.
+function bestLine(list, title = '') {
+  const norm = s => s.toLowerCase().replace(/[^a-z0-9 ]+/g, '').trim();
+  const t = norm(title).slice(0, 24);
+  for (const n of list.filter(m => (m.text || '').trim() && !/^\s*\[/.test(m.text)).sort((a, b) => b.created - a.created)) {
+    const lines = n.text.split(/\n+/).map(l => l.replace(/^[\s•◦\-–*↳>\d.)]+/, '').replace(/["“”]/g, '').trim());
+    const good = lines.find(l => l.length >= 12 && l.length <= 150 && (!t || !norm(l).startsWith(t)) && !/substack|youtube|^by\s/i.test(l) && /[a-z]{3}/i.test(l));
+    if (good) return good.charAt(0).toUpperCase() + good.slice(1);
+  }
+  return '';
 }
 
 async function addToLibrary(raw) {
@@ -659,7 +669,7 @@ function renderLibrary() {
       inp.onblur = done; inp.onkeydown = ev => { if (ev.key === 'Enter') inp.blur(); if (ev.key === 'Escape') { inp.value = it.title; inp.blur(); } };
     };
     c.append(title);
-    const line = bestLine(list);
+    const line = bestLine(list, it.title);
     if (line) c.append(el('p', 'lib-quote', `“${line}”`));
     const foot = el('div', 'lib-foot');
     foot.append(el('span', 'lib-host s2', it.host || (list.length ? `${list.length} note${list.length > 1 ? 's' : ''}` : 'added ' + new Date(it.added).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))));
@@ -723,6 +733,32 @@ async function keepCard() {
   keeping = true; $('wcKeep').disabled = true;
   try { await keepCardInner(); } finally { keeping = false; $('wcKeep').disabled = false; }
 }
+// The kept thought shrinks into today's square on the calendar, which then glows.
+function flyToToday(fromEl, imgSrc, text) {
+  try {
+    const cv = $('hGrid').querySelector('canvas'), cell = gridCells.find(c => c.t === startOfDay(Date.now()));
+    if (!cv || !cell || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const a = fromEl.getBoundingClientRect(), g = cv.getBoundingClientRect();
+    const tx = g.left + cell.X + cell.w / 2, ty = g.top + cell.Y + cell.h / 2;
+    const ghost = el(imgSrc ? 'img' : 'div', 'fly-ghost');
+    if (imgSrc) ghost.src = imgSrc; else ghost.textContent = text.slice(0, 160);
+    Object.assign(ghost.style, { left: a.left + 'px', top: a.top + 'px', width: a.width + 'px', height: a.height + 'px' });
+    document.body.append(ghost);
+    const dx = tx - (a.left + a.width / 2), dy = ty - (a.top + a.height / 2), s = Math.max(.02, cell.w / a.width);
+    ghost.animate([
+      { transform: 'translate(0,0) scale(1)', opacity: 1, borderRadius: '20px' },
+      { transform: `translate(${dx * .35}px, ${dy * .2 - 40}px) scale(.45)`, opacity: .95, offset: .4 },
+      { transform: `translate(${dx}px, ${dy}px) scale(${s})`, opacity: .2, borderRadius: '50%' },
+    ], { duration: 720, easing: 'cubic-bezier(.5,0,.2,1)' }).onfinish = () => {
+      ghost.remove();
+      const glow = el('div', 'cell-glow');
+      Object.assign(glow.style, { left: (g.left + cell.X - 4) + 'px', top: (g.top + cell.Y - 4) + 'px', width: (cell.w + 8) + 'px', height: (cell.h + 8) + 'px' });
+      document.body.append(glow);
+      glow.animate([{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'scale(1.25)', offset: .35 }, { opacity: 0, transform: 'scale(1.6)' }], { duration: 900, easing: 'ease-out' }).onfinish = () => glow.remove();
+    };
+  } catch (e) { /* decoration only */ }
+}
+
 async function keepCardInner() {
   $('qtErr').textContent = '';
   try {
@@ -730,10 +766,12 @@ async function keepCardInner() {
       const v = $('qt').value.trim();
       if (!v) { $('qtErr').textContent = 'Write something first.'; return; }
       await ctx.addTextNote(v);
+      flyToToday($('qt'), null, v);
       $('qt').value = ''; autosize($('qt'));
     } else {
       if (!card.hasInk) { $('qtErr').textContent = 'Write or draw something first.'; return; }
       await ctx.addInkNote(card.strokes);
+      flyToToday($('wcInk'), $('wcInk').toDataURL('image/png'));
       card.take(); $('wcInk').style.height = startHeight() + 'px'; card.resize();
     }
   } catch (e) { console.error(e); $('qtErr').textContent = `Couldn't save: ${ctx.saveError(e)}. Your work is still here.`; return; }
@@ -824,7 +862,7 @@ async function renderAgenda() {
     sub.textContent = dueList.length ? 'Due now, from your Remember notes' : '';
     if (!dueList.length) box.append(el('p', 's2 empty', 'Nothing due. Notes from what you read, watch or learn become reviews here, spaced out so they stick.'));
     for (const n of dueList.slice(0, 6)) row(RUNGS[(n.rung || 1) - 1], (n.text || 'A handwritten note').replace(/\s+/g, ' ').slice(0, 110), `${n.cluster || ''}${n.source ? ' · ' + n.source : ''}`, () => ctx.openSheet(n));
-    const st = el('button', 'btn-blue wide', dueList.length ? `Start reps · about ${Math.max(2, dueList.length * 2)} min` : 'Practice early');
+    const st = el('button', 'btn-blue wide' + (dueList.length ? '' : ' quiet'), dueList.length ? `Start reps · about ${Math.max(2, dueList.length * 2)} min` : 'Practice early');
     st.onclick = startReps; if (dueList.length || ctx.notes().some(isRemember)) foot.append(st);
   } else if (agTab === 'dive') {
     sub.textContent = dives.length ? 'Questions you raised, and threads you left hanging. Tap one to explore it.' : '';
@@ -874,6 +912,12 @@ export function refresh() {
   if (!ctx) return;
   const d = new Date();
   $('hDate').textContent = d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const today = startOfDay(Date.now()), all = ctx.notes();
+  const written = all.filter(n => startOfDay(n.created) === today).length, dueN = due().length;
+  const open = diveItems().length, todo = todoItems().filter(t => !t.done).length;
+  const bits = [written ? `${written} thought${written > 1 ? 's' : ''} today` : 'Nothing written yet today'];
+  if (dueN) bits.push(`${dueN} to review`); if (open) bits.push(`${open} open question${open > 1 ? 's' : ''}`); if (todo) bits.push(`${todo} to do`);
+  $('hSummary').textContent = bits.join('  ·  ');
   renderFocus(); renderGrid(); renderLibrary(); renderAgenda(); renderWriteLabel(); if (card) updateCardHint();
 }
 
