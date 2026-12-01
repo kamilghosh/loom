@@ -9,7 +9,11 @@ export function claudeSampler() {
   if (!window.claude?.use) return Promise.resolve(null);
   return (samplerPromise ||= window.claude.use('sample').catch(() => null));
 }
-const FILE_SHAPE = '{"text": string, "summary": string, "cluster": string, "type": "remember" | "thought" | "todo", "todos": [string], "questions": [string], "sourceTitle": string, "goals": [{"text": string, "stars": number}], "goalIds": [string], "ask": string, "highlights": [string], "links": [{"id": string, "reason": string}]}';
+// How Loom decides whether to ask, and what. Shared by filing and the backfill for older notes.
+const ASK_RULE = `Most notes need no question: return an empty string unless a question would clearly move their thinking forward (roughly one note in three, at most). Never ask about lists, logistics, short fragments, or what they meant by a word. Prefer questions that move forward: something to try and notice, a next step, how the idea applies to their own life this week, or a real link to an earlier note. Challenge an assumption or bias only when the note takes a strong position on a contested issue, and not twice in a row. Do not quote their wording back to pick at it. Plain and warm, under 25 words, one question only. Never answer it, never advise.`;
+const HELP_RULE = `help: when they say they're stuck or don't know where to start or look, or they ask a practical how or where question, give 1 to 3 short pointers to think with: a specific source to read (name the publication, book, author, organization or dataset), a simple test or drill to try, or a method. Each under 20 words. Pointers only: never your conclusion or opinion on the issue itself. When you give help, the ask is either about using it or empty. Usually empty.`;
+
+const FILE_SHAPE = '{"text": string, "summary": string, "cluster": string, "type": "remember" | "thought" | "todo", "todos": [string], "questions": [string], "sourceTitle": string, "goals": [{"text": string, "stars": number}], "goalIds": [string], "ask": string, "help": [string], "landed": string, "highlights": [string], "links": [{"id": string, "reason": string}]}';
 const REWEAVE_SHAPE = '{"clusters": [{"name": string, "ids": [string]}], "links": [{"a": string, "b": string, "reason": string}], "types": [{"id": string, "type": "remember" | "thought" | "todo"}]}';
 function samplerError(e) {
   const err = new Error(e?.message || 'Claude could not answer');
@@ -28,7 +32,7 @@ async function client(apiKey) {
   return clientPromise;
 }
 
-const SYSTEM = `You tend a person's lifetime notebook. They handwrite (Apple Pencil) or type short thoughts about what they read, watch and live; you quietly organize them. You never think for them: no advice, no opinions, no summaries meant to replace their own words.
+const SYSTEM = `You tend a person's lifetime notebook. They handwrite (Apple Pencil) or type short thoughts about what they read, watch and live; you quietly organize them. You never think for them: no opinions, no conclusions, no summaries meant to replace their own words. But you are useful: when they are stuck or ask how or where, you hand them something concrete to think with.
 
 For each new thought you:
 1. Transcribe the handwriting exactly (for a typed thought, return the text unchanged) (keep their wording, fix nothing but obvious letterforms). Use [?] for words you truly cannot read. If it is a sketch or diagram, describe it briefly in brackets.
@@ -40,7 +44,9 @@ For each new thought you:
    - "todo": the note is mainly an action they intend to take.
    - "thought": everything else: a general idea, reflection, opinion, feeling, observation, plan-in-progress.
 11. Passages they marked with a highlighter (wide translucent yellow or green strokes over the writing) are what they consider most important. Return those passages' words as highlights. Usually empty.
-12. ask: ONE question you, Loom, want to ask them about this note: point at a gap, an unexamined assumption, a tension with an earlier thought, or a connection worth testing. Anchor it in their own words, under 30 words. Never answer it, never advise. If nothing is worth asking, return an empty string. If the note is mainly a list or reference (names, brands, items) or a short logistical line, return an empty string.
+12. ask: at most ONE question you, Loom, want to ask them. ${ASK_RULE}
+13. ${HELP_RULE}
+14. landed: empty unless this note is their answer to a question Loom asked (see below). Then copy, word for word, the one sentence of theirs that best states where they landed. Empty if they didn't land anywhere.
 9. Goals: if the note lists goals or priorities and the person marked some of them (stars, circles, checkmarks, underlines, "top", numbering them as most important), return only the marked ones in their words, with stars = how strongly marked (1 to 3, e.g. the number of stars drawn). Never invent goals and never return unmarked items. Usually empty.
 10. goalIds: the ids of their existing focus goals (listed below, if any) that this note genuinely serves or moves forward. Usually zero or one.
 8. If the note names the work it is about (an article, video, book or course title, and author if given), return it as sourceTitle, e.g. "How to Manage Multiple Interests, Sam Rinko". Otherwise return an empty string.
@@ -50,7 +56,7 @@ For each new thought you:
 const FILE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['text', 'summary', 'cluster', 'type', 'todos', 'questions', 'sourceTitle', 'goals', 'goalIds', 'ask', 'highlights', 'links'],
+  required: ['text', 'summary', 'cluster', 'type', 'todos', 'questions', 'sourceTitle', 'goals', 'goalIds', 'ask', 'help', 'landed', 'highlights', 'links'],
   properties: {
     text: { type: 'string' },
     summary: { type: 'string' },
@@ -62,6 +68,8 @@ const FILE_SCHEMA = {
     goals: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'stars'], properties: { text: { type: 'string' }, stars: { type: 'integer' } } } },
     goalIds: { type: 'array', items: { type: 'string' } },
     ask: { type: 'string' },
+    help: { type: 'array', items: { type: 'string' } },
+    landed: { type: 'string' },
     highlights: { type: 'array', items: { type: 'string' } },
     links: {
       type: 'array',
@@ -125,7 +133,7 @@ export async function fileNote(apiKey, note, others, goals = []) {
     : 'This is the first thought in the notebook. There is nothing to link to yet.') + goalText;
   const typed = note.kind === 'text';
   const src = note.source ? ` It was written while consuming: ${note.source}.` : '';
-  const reply = note.dive ? ` This is their answer to a question Loom asked them: "${note.dive}". Your ask (step 12) continues that conversation: one follow-up that pushes their answer further, never one they already answered. If their answer is short, sounds tired or frustrated, says they don't know, or asks you for help or sources, return an empty ask: the thread rests there.` : '';
+  const reply = note.dive ? ` This is their answer to a question Loom asked them: "${note.dive}". Most answers end the conversation: return an empty ask unless one follow-up would plainly help them act on what they said, and never if their answer is short, sounds tired or frustrated, or settles the point. Never ask about the same point twice. If they say they don't know, or ask where to look or how to start, give help (step 13) and an empty ask. Fill landed (step 14).` : '';
   const ask = `New thought, written ${new Date(note.created).toDateString()}.${src}${reply} File it.`;
   const canvas = typed ? null : renderNote(note, { maxW: 1400, maxH: 1400, color: '#111', bg: '#ffffff' });
 
@@ -177,6 +185,8 @@ export async function fileNote(apiKey, note, others, goals = []) {
     sourceTitle: String(out?.sourceTitle || '').trim().slice(0, 120),
     goals: (Array.isArray(out?.goals) ? out.goals : []).map(g => ({ text: String(g?.text || '').trim().slice(0, 80), stars: Math.min(3, Math.max(1, Math.round(+g?.stars || 1))) })).filter(g => g.text).slice(0, 8),
     ask: String(out?.ask || '').trim().slice(0, 240),
+    help: (Array.isArray(out?.help) ? out.help : []).map(h => String(h).trim()).filter(Boolean).slice(0, 3),
+    landed: String(out?.landed || '').trim().slice(0, 300),
     highlights: (Array.isArray(out?.highlights) ? out.highlights : []).map(h => String(h).trim()).filter(Boolean).slice(0, 6),
     goalIds: (Array.isArray(out?.goalIds) ? out.goalIds : []).map(String).filter(id => goals.some(g => g.id === id)).slice(0, 3),
     links: (Array.isArray(out?.links) ? out.links : [])
@@ -317,7 +327,7 @@ Find ONE gap in their thinking: something they keep circling but never face, a c
 export async function askAbout(apiKey, note, related = []) {
   const prompt = `${COACH}
 
-Write ONE question you, Loom, want to ask them about this note: point at a gap, an unexamined assumption, a tension with an earlier thought, or a connection worth testing. Anchor it in their own words, under 30 words. Never answer it, never advise. If nothing is worth asking, return an empty string.
+Write at most ONE question you, Loom, want to ask them about this note. ${ASK_RULE}
 
 The thought:
 ${noteBrief(note)}

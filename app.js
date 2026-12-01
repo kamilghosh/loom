@@ -45,16 +45,16 @@ function toast(msg, ms = 2600) {
   $('tTitle').textContent = o.title.charAt(0).toUpperCase() + o.title.slice(1);
   $('tSub').textContent = o.sub || '';
   mini.innerHTML = ''; mini.hidden = !o.grid;
-  if (o.grid) for (let i = 0; i < 15; i++) { const c = document.createElement('i'); mini.append(c); setTimeout(() => { if (i < o.grid) c.className = i % 4 === 0 ? 'b' : 'g'; }, 160 + i * 45); }
+  if (o.grid) for (let i = 0; i < 15; i++) { const c = document.createElement('i'); mini.append(c); setTimeout(() => { if (i < o.grid) c.className = i % 4 === 0 ? 'tm-b' : 'tm-g'; }, 160 + i * 45); }
   t.classList.remove('on'); void t.offsetWidth; t.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), ms);
 }
 
 // An iOS-style notification when Loom has a question. Tap it to reply; swipe or wait and it tucks away.
 let bannerTimer;
-function banner(n, from) {
-  const b = $('banner'); if (!b || !n.ask) return;
-  $('bnBody').textContent = n.ask;
+function banner(n, from, body) {
+  const b = $('banner'); if (!b || !(body || n.ask)) return;
+  $('bnBody').textContent = body || n.ask;
   $('bnFrom').textContent = from || n.source || n.cluster || 'your note';
   b.onclick = () => { b.classList.remove('on'); showHome(); replyTo(n.id); };
   b.classList.remove('on'); void b.offsetWidth; b.classList.add('on');
@@ -443,7 +443,17 @@ async function processQueue() {
         if (!note.typeSet) { note.due = null; applyType(note, out.type); }
         if (out.sourceTitle && note.sourceId) nameSourceFromNote(note.sourceId, out.sourceTitle).catch(() => {});
         note.goalIds = [...new Set([...(note.goalIds || []), ...out.goalIds])];
+        // Never more than a few questions waiting: past that, Loom keeps quiet until you've answered some.
+        const waiting = notes.filter(m => m !== note && m.status === 'done' && m.ask && !m.askReply && !m.askSkipped && Date.now() - (m.askedAt || m.created) < 3 * DAY).length;
+        if (!note.dive && waiting >= 3) out.ask = '';
         note.ask = out.ask; note.askedAt = out.ask ? Date.now() : null; note.highlights = out.highlights;
+        note.help = out.help || []; note.helpAt = note.help.length ? Date.now() : null;
+        // A reply that ends the thread: keep where you landed, in your words, on the note it answers.
+        if (note.dive && !out.ask && rootNote) {
+          const stuck = note.help.length || /\b(i don'?t know|idk|not sure|no idea|where (do|should|would) i (look|start))\b/i.test(note.text || '');
+          const landed = out.landed || (stuck ? '' : (note.text || '').split(/(?<=[.!?])\s+|\n+/).map(x => x.trim()).filter(x => x.split(/\s+/).length >= 4)[0] || '');
+          if (landed) { rootNote.landed = landed; rootNote.landedAt = Date.now(); await db.putNote(rootNote).catch(() => {}); }
+        }
         // Focus goals are paused: marked goals are no longer pinned from notes.
         placeNear(note);
         await db.putNote(note);
@@ -454,7 +464,8 @@ async function processQueue() {
         if (out.questions?.length) said.push(`${out.questions.length} question${out.questions.length > 1 ? 's' : ''} added`);
         if (out.todos?.length) said.push(`${out.todos.length} to do`);
         if (out.ask) said.push('Loom has a question for you');
-        if (!out.ask) toast({ title: `Sorted into ${note.cluster}`, sub: note.dive ? 'Loom will leave this thread here' : said.join(' · ') || (note.type === 'remember' ? 'first review tomorrow' : 'filed'), grid: Math.min(15, 6 + out.links.length * 3 + (out.questions?.length || 0) * 2 + (out.ask ? 2 : 0)) }, 3600);
+        if (!out.ask && note.help.length) banner(note, `Sorted into ${note.cluster}`, `A few places to start: ${note.help[0]}${note.help.length > 1 ? ` (+${note.help.length - 1} more)` : ''}`);
+        else if (!out.ask) toast({ title: `Sorted into ${note.cluster}`, sub: note.dive ? (rootNote?.landed ? 'Saved where you landed' : 'Loom will leave this thread here') : said.join(' · ') || (note.type === 'remember' ? 'first review tomorrow' : 'filed'), grid: Math.min(15, 6 + out.links.length * 3 + (out.questions?.length || 0) * 2 + (out.ask ? 2 : 0)) }, 3600);
         if (out.ask) banner(note, `Sorted into ${out.cluster}${out.links.length ? ` · ${out.links.length} connection${out.links.length > 1 ? 's' : ''}` : ''}`);
       } catch (err) {
         console.error(err);

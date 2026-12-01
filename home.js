@@ -14,6 +14,8 @@ let view = 'month';   // 'year' | 'month' (remembered)
 let focusArea = null; // area name the grid is filtered to
 let wallImg = null;   // uploaded wallpaper (Image)
 
+const ASK_TTL = 7 * 864e5; // an unanswered question quietly retires after a week
+const askOpen = n => n.status === 'done' && !!n.ask && !n.askReply && !n.askSkipped && Date.now() - (n.askedAt || n.created) < ASK_TTL;
 const startOfDay = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 const todayKey = () => dayKey(Date.now());
@@ -984,7 +986,7 @@ function keyLines(notes, max = 2) {
 function workItems(notes) {
   const items = [];
   for (const n of notes) {
-    if (n.ask && !n.askReply && !n.askSkipped) items.push({ kind: 'Loom asks', text: n.ask, rank: 0, act: () => explore({ text: n.ask, noteId: n.id, idx: -2 }) });
+    if (askOpen(n)) items.push({ kind: 'Loom asks', text: n.ask, rank: 0, act: () => explore({ text: n.ask, noteId: n.id, idx: -2 }) });
     (n.questions || []).forEach((q, idx) => { if (!q.done) items.push({ kind: 'Your question', text: q.text, rank: 1, act: () => explore({ text: q.text, noteId: n.id, idx }) }); });
     if (isRemember(n) && n.due && n.due <= Date.now()) items.push({ kind: `Review · ${RUNGS[(n.rung || 1) - 1]}`, text: 'Recall it from memory, then push it further', rank: 2, act: startReps });
     (n.todos || []).forEach(t => { if (!t.done) items.push({ kind: 'To do', text: t.text, rank: 3, act: () => openAgenda('todo') }); });
@@ -1228,7 +1230,7 @@ function renderAnki() {
   if (!list.length) rows.append(el('p', 'ak-empty', 'Write your first thought and Loom will start sorting it into threads here.'));
   for (const t of list) {
     const rev = t.notes.filter(n => isRemember(n) && n.due && n.due <= Date.now()).length;
-    const ask = t.notes.reduce((x, n) => x + (n.ask && !n.askReply && !n.askSkipped ? 1 : 0) + (n.questions || []).filter(q => !q.done).length, 0);
+    const ask = t.notes.concat(repliesTo(t.notes)).filter(askOpen).length; // Loom's questions still waiting for you
     const todo = t.notes.reduce((x, n) => x + (n.todos || []).filter(q => !q.done).length + (n.type === 'todo' && !n.done && !(n.todos || []).length ? 1 : 0), 0);
     const r = el('button', 'ak-row');
     const nm = el('span', 'ak-nm'); nm.append(el('span', 'ak-title', t.title), el('span', 'ak-sub', `${t.kind || 'Area'} · ${t.notes.length} note${t.notes.length > 1 ? 's' : ''}`));
@@ -1292,11 +1294,18 @@ function exchanges(only) {
     if (n.status !== 'done' || !n.ask || (only && !only.has(n.id))) continue;
     out.push({ noteId: n.id, idx: -3, n, text: n.ask, at: n.askedAt || n.created + 60e3, reply: byId.get(n.askReply), skipped: !!n.askSkipped, about: n.source || n.cluster || '' });
   }
+  // Loom's pointers when you were stuck, and where each finished thread landed
+  for (const n of all) {
+    if (only && !only.has(n.id)) continue;
+    const root = n.root ? byId.get(n.root) : n;
+    if (n.help?.length) out.push({ kind: 'help', n, help: n.help, at: n.helpAt || n.created + 61e3, about: root?.source || n.cluster || '' });
+    if (n.landed) out.push({ kind: 'landed', n, text: n.landed, at: n.landedAt || n.created });
+  }
   if (!only && gapDoc?.question) out.push({ noteId: gapDoc.ids?.[0] || null, idx: -1, gap: true, text: gapDoc.question, at: gapDoc.at || 0, reply: byId.get(gapDoc.replyId), skipped: !!gapDoc.done && !gapDoc.replyId, about: 'across your notes' });
   return out.sort((a, b) => a.at - b.at);
 }
-const isOpen = x => !x.reply && !x.skipped;
-export function openAskCount(notes) { return notes.reduce((s, n) => s + (n.status === 'done' && n.ask && !n.askReply && !n.askSkipped ? 1 : 0), 0); }
+const isOpen = x => !x.kind && !x.reply && !x.skipped && Date.now() - x.at < ASK_TTL;
+export function openAskCount(notes) { return notes.filter(askOpen).length; }
 
 function renderConvo(box, list, { typing = false, interactive = true } = {}) {
   box.innerHTML = '';
@@ -1305,6 +1314,15 @@ function renderConvo(box, list, { typing = false, interactive = true } = {}) {
   list.forEach((x, i) => {
     if (x.at - last > 45 * 60e3) box.append(el('p', 'ms-ts', msgStamp(x.at)));
     last = x.reply ? x.reply.created : x.at;
+    if (x.kind === 'landed') {
+      const p = el('button', 'ms-landed'); p.append(el('b', null, 'Saved to your note'), el('span', null, `\u201c${x.text}\u201d`));
+      p.onclick = () => ctx.openSheet(x.n); box.append(p); return;
+    }
+    if (x.kind === 'help') {
+      const b = el('div', 'bub-in help'); b.append(el('p', 'help-h', 'A few places to start'));
+      const ul = el('ul'); for (const h of x.help) ul.append(el('li', null, h)); b.append(ul);
+      box.append(b); return;
+    }
     const ctxLine = el('button', 'ms-ctx', x.gap ? 'Looking across your notes' : `On your note${x.about ? ' · ' + x.about : ''}`);
     if (x.n) ctxLine.onclick = () => ctx.openSheet(x.n); else ctxLine.disabled = true;
     box.append(ctxLine);
@@ -1330,16 +1348,25 @@ async function renderMsgs() {
   const pending = ctx.notes().some(n => n.status === 'pending');
   const open = all.filter(isOpen);
   // the conversation on the front page: anything still open, plus what you answered in the last few days
-  let shown = all.filter(x => isOpen(x) || (x.reply && Date.now() - x.reply.created < 4 * DAY)).slice(-6);
+  const openShown = new Set(open.slice(-3));
+  // The front page is for what needs you now. The full back-and-forth lives in each thread and note.
+  const justNow = x => x.reply && Date.now() - x.reply.created < 30 * 60e3;
+  const lately = x => x.kind && Date.now() - x.at < 2 * DAY;
+  let shown = all.filter(x => openShown.has(x) || justNow(x) || lately(x)).slice(-6);
   if (replyTarget && !open.some(x => x.noteId === replyTarget.noteId && x.idx === replyTarget.idx)) replyTarget = null;
   if (freeWrite) replyTarget = null;
-  else if (replyTarget?.auto) replyTarget = null; // you pick which question to answer by tapping it; typing alone writes a new thought
+  else if (!replyTarget || replyTarget.auto) {
+    // mid-conversation (Loom just asked), typing answers it; otherwise you tap the question you want, and typing writes a new thought
+    const x = open[open.length - 1];
+    replyTarget = x && Date.now() - x.at < 30 * 60e3 ? { noteId: x.noteId, idx: x.idx, text: x.text, auto: true } : null;
+  }
   renderConvo(box, shown, { typing: pending });
   if (!shown.length && !pending) {
     box.append(el('p', 'ms-ts', 'Loom'));
-    box.append(el('div', 'bub-in', all.length ? 'You’re all caught up. Write something new and I’ll ask you about it.' : 'Write a thought, by hand or typed. I’ll read it, sort it, and come back with a question.'));
+    box.append(el('div', 'bub-in', all.length ? 'You’re all caught up.' : 'Write a thought, by hand or typed. I’ll sort it, and now and then come back with a question, or a place to start when you’re stuck.'));
   }
-  $('msSub').textContent = pending ? 'Reading your note…' : open.length ? `${open.length} question${open.length > 1 ? 's' : ''} for you` : 'All caught up';
+  const nOpen = openShown.size;
+  $('msSub').textContent = pending ? 'Reading your note\u2026' : nOpen ? `${nOpen === 1 ? 'One question' : `${nOpen} questions`} for you` : 'All caught up';
   $('msAv').classList.toggle('dot', open.length > 0);
   // the reply bar
   const q = $('msQuote');
@@ -1372,7 +1399,8 @@ async function skipTarget() {
 
 // From a notification: jump to that question, ready to reply.
 export function replyTo(noteId) {
-  const n = ctx?.notes().find(m => m.id === noteId); if (!n?.ask) return;
+  const n = ctx?.notes().find(m => m.id === noteId); if (!n) return;
+  if (!askOpen(n)) { renderMsgs().then(() => $('msgs').scrollIntoView({ behavior: 'smooth', block: 'start' })); return; }
   freeWrite = false; replyTarget = { noteId, idx: -3, text: n.ask };
   renderMsgs().then(() => { $('msgs').scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => $('msInput').focus({ preventScroll: true }), 350); });
 }
