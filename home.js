@@ -120,6 +120,7 @@ function dayStats() {
   const map = new Map();
   const get = t => { const k = dayKey(t); let s = map.get(k); if (!s) map.set(k, s = { notes: 0, reps: 0, score: 0, areas: {}, list: [], knot: false, sketch: false }); return s; };
   for (const n of ctx.notes()) {
+    if (n.root) { const t = get(n.created); t.reps++; t.score += .8; continue; } // a reply to Loom counts toward its note, not as a new one
     const s = get(n.created), w = 1 + Math.min(2, (n.text || '').length / 400);
     s.notes++; s.score += w; s.list.push(n);
     if (n.cluster) s.areas[n.cluster] = (s.areas[n.cluster] || 0) + w;
@@ -854,7 +855,7 @@ function bubble(text, kind, onTap) {
 async function renderLoom() {
   const box = $('loomThread'); if (!box) return;
   box.innerHTML = '';
-  const done = ctx.notes().filter(n => n.status === 'done').sort((a, b) => b.created - a.created);
+  const done = ctx.notes().filter(n => n.status === 'done' && !n.root).sort((a, b) => b.created - a.created);
   const pending = ctx.notes().filter(n => n.status === 'pending').length;
   let asks = 0; for (const n of done) { if (n.ask) asks++; asks += (n.questions || []).filter(q => !q.done).length; }
   $('loomSub').textContent = pending ? `reading ${pending} new note${pending > 1 ? 's' : ''}…` : asks ? `${asks} question${asks > 1 ? 's' : ''} waiting` : '';
@@ -991,9 +992,13 @@ function workItems(notes) {
   return items.sort((a, b) => a.rank - b.rank);
 }
 
+// Replies to Loom live inside the note they answer.
+const repliesTo = list => { const ids = new Set(list.map(n => n.id)); return ctx.notes().filter(n => n.root && ids.has(n.root)); };
+
 function threads() {
   const map = new Map();
   for (const n of ctx.notes()) {
+    if (n.root) continue;
     const key = n.sourceId ? 's:' + n.sourceId : n.source ? 's:' + n.source : 'a:' + (n.cluster || (n.status === 'pending' ? 'New' : 'Unsorted'));
     const t = map.get(key) || { key, title: n.source || n.cluster || (n.status === 'pending' ? 'Just written' : 'Unsorted'), isSource: !!(n.sourceId || n.source), notes: [], last: 0 };
     t.notes.push(n); t.last = Math.max(t.last, n.created, ...(n.reps || []).map(r => r.at)); map.set(key, t);
@@ -1001,7 +1006,7 @@ function threads() {
   const list = [...map.values()];
   for (const t of list) {
     t.notes.sort((a, b) => b.created - a.created);
-    t.work = workItems(t.notes);
+    t.work = workItems(t.notes.concat(repliesTo(t.notes)));
     const rem = t.notes.filter(isRemember);
     t.rung = rem.length ? rem.reduce((s, n) => s + (n.rung || 1), 0) / rem.length : 0;
     const it = t.isSource ? library.find(i => i.id === t.notes[0].sourceId || i.title === t.title) : null;
@@ -1241,7 +1246,7 @@ function openThread(key) {
   const t = threads().find(x => x.key === key); if (!t) return;
   const body = $('threadBody'); body.innerHTML = '';
   body.append(threadCard(t));
-  const conv = exchanges(new Set(t.notes.map(n => n.id)));
+  const conv = exchanges(new Set(t.notes.concat(repliesTo(t.notes)).map(n => n.id)));
   if (conv.length) {
     const wrap = el('div', 'thr-convo'); wrap.append(el('p', 'thc-wl', 'Loom asks'));
     const box = el('div', 'ms-list'); renderConvo(box, conv, { interactive: false });
@@ -1328,7 +1333,7 @@ async function renderMsgs() {
   let shown = all.filter(x => isOpen(x) || (x.reply && Date.now() - x.reply.created < 4 * DAY)).slice(-6);
   if (replyTarget && !open.some(x => x.noteId === replyTarget.noteId && x.idx === replyTarget.idx)) replyTarget = null;
   if (freeWrite) replyTarget = null;
-  else if ((!replyTarget || replyTarget.auto) && open.length) { const x = open[open.length - 1]; replyTarget = { noteId: x.noteId, idx: x.idx, text: x.text, auto: true }; }
+  else if (replyTarget?.auto) replyTarget = null; // you pick which question to answer by tapping it; typing alone writes a new thought
   renderConvo(box, shown, { typing: pending });
   if (!shown.length && !pending) {
     box.append(el('p', 'ms-ts', 'Loom'));
@@ -1340,7 +1345,7 @@ async function renderMsgs() {
   const q = $('msQuote');
   q.hidden = !replyTarget;
   if (replyTarget) $('msQuoteText').textContent = replyTarget.text;
-  $('msInput').placeholder = replyTarget ? 'Reply to Loom' : 'Write a thought';
+  $('msInput').placeholder = replyTarget ? 'Reply to Loom' : open.length ? 'Write a thought, or tap a question' : 'Write a thought';
   sizeInput();
   requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
 }

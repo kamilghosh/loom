@@ -294,7 +294,14 @@ $('srcPopClear').onclick = async () => { pendingDive = null; await clearSource()
 // Notes carry what you were reading or working on (from the Library), and any deep dive you were exploring.
 function noteContext() {
   const c = { source: settings.source || '', sourceId: settings.sourceId || '' };
-  if (pendingDive) { c.dive = pendingDive.text; if (pendingDive.noteId) c.links = [{ id: pendingDive.noteId, reason: 'explores a question you raised' }]; }
+  if (pendingDive) {
+    c.dive = pendingDive.text;
+    if (pendingDive.noteId) {
+      c.links = [{ id: pendingDive.noteId, reason: 'explores a question you raised' }];
+      const p = notes.find(m => m.id === pendingDive.noteId);
+      if (p && pendingDive.idx === -3) { c.parent = p.id; c.root = p.root || p.id; } // a reply to Loom folds into the note it answers
+    }
+  }
   return c;
 }
 let pendingDive = null; // { noteId, idx, text } while answering a deep dive
@@ -366,7 +373,7 @@ let processing = false;
 let backfilling = false;
 async function backfillAsks() {
   if (backfilling || processing || !(settings.apiKey || await claudeSampler())) return;
-  const todo = notes.filter(n => n.status === 'done' && n.ask === undefined && (n.text || '').trim()).sort((a, b) => b.created - a.created).slice(0, 3);
+  const todo = notes.filter(n => n.status === 'done' && n.ask === undefined && !n.root && !looksLikeList(n.text) && (n.text || '').trim()).sort((a, b) => b.created - a.created).slice(0, 3);
   if (!todo.length) return;
   backfilling = true;
   try {
@@ -379,6 +386,37 @@ async function backfillAsks() {
     }
   } catch (e) { console.warn('backfill', e); }
   backfilling = false;
+}
+
+// ---- keeping Loom calm: no repeats, no endless follow-ups, no questions about lists ----
+const STOP = new Set(['the', 'and', 'for', 'with', 'about', 'what', 'how', 'this', 'that', 'you', 'are', 'was', 'can', 'its', 'from', 'into', 'more', 'some', 'does', 'why']);
+const wordSet = s => new Set(String(s || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !STOP.has(w)).map(w => w.length > 4 ? w.replace(/s$/, '') : w));
+function similar(a, b) {
+  const A = wordSet(a), B = wordSet(b); if (!A.size || !B.size) return false;
+  let k = 0; for (const w of A) if (B.has(w)) k++;
+  return k / Math.min(A.size, B.size) >= .6;
+}
+// New to-dos and questions, minus any you already have open, and minus Loom's own question repeated back.
+function freshItems(note) {
+  return (list, field) => {
+    const open = notes.filter(m => m !== note).flatMap(m => (m[field] || []).filter(x => !x.done).map(x => x.text));
+    const kept = [];
+    for (const t of list) if (!open.some(o => similar(o, t)) && !kept.some(o => similar(o, t)) && !(note.dive && similar(note.dive, t))) kept.push(t);
+    return kept;
+  };
+}
+// Loom stops following up after three replies in a row, or sooner when you sound done.
+const MAX_REPLIES = 3;
+function restThread(note) {
+  const depth = note.root ? notes.filter(m => m.root === note.root).length : 1;
+  const text = (note.text || '').trim(), n = text.split(/\s+/).filter(Boolean).length;
+  return depth >= MAX_REPLIES || n < 8 || /\b(bro|stop|enough|never end|i don'?t know|idk|not sure|where (do|should|would) i (look|start))\b/i.test(text);
+}
+function looksLikeList(text) {
+  const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+  if (lines.length < 5) return false;
+  const short = lines.filter(l => /^[-•*\d]/.test(l) || l.split(/\s+/).length <= 5).length;
+  return short / lines.length >= .7;
 }
 
 async function processQueue() {
@@ -397,9 +435,11 @@ async function processQueue() {
       try {
         const others = notes.filter(n => n.id !== note.id);
         const out = await fileNote(settings.apiKey, note, others, getGoals().filter(g => !g.done));
-        Object.assign(note, { text: out.text, summary: out.summary, cluster: out.cluster, links: out.links, status: 'done',
-          todos: out.todos.map(t => ({ text: t, done: false })),
-          questions: (out.questions || []).map(t => ({ text: t, done: false })) });
+        const rootNote = note.root && notes.find(m => m.id === note.root), fresh = freshItems(note);
+        Object.assign(note, { text: out.text, summary: out.summary, cluster: rootNote?.cluster || out.cluster, links: out.links, status: 'done',
+          todos: fresh(out.todos, 'todos').map(t => ({ text: t, done: false })),
+          questions: fresh(out.questions || [], 'questions').map(t => ({ text: t, done: false })) });
+        if ((note.dive && restThread(note)) || looksLikeList(note.text)) out.ask = '';
         if (!note.typeSet) { note.due = null; applyType(note, out.type); }
         if (out.sourceTitle && note.sourceId) nameSourceFromNote(note.sourceId, out.sourceTitle).catch(() => {});
         note.goalIds = [...new Set([...(note.goalIds || []), ...out.goalIds])];
@@ -414,7 +454,7 @@ async function processQueue() {
         if (out.questions?.length) said.push(`${out.questions.length} question${out.questions.length > 1 ? 's' : ''} added`);
         if (out.todos?.length) said.push(`${out.todos.length} to do`);
         if (out.ask) said.push('Loom has a question for you');
-        if (!out.ask) toast({ title: `Sorted into ${out.cluster}`, sub: said.join(' · ') || (note.type === 'remember' ? 'first review tomorrow' : 'filed'), grid: Math.min(15, 6 + out.links.length * 3 + (out.questions?.length || 0) * 2 + (out.ask ? 2 : 0)) }, 3600);
+        if (!out.ask) toast({ title: `Sorted into ${note.cluster}`, sub: note.dive ? 'Loom will leave this thread here' : said.join(' · ') || (note.type === 'remember' ? 'first review tomorrow' : 'filed'), grid: Math.min(15, 6 + out.links.length * 3 + (out.questions?.length || 0) * 2 + (out.ask ? 2 : 0)) }, 3600);
         if (out.ask) banner(note, `Sorted into ${out.cluster}${out.links.length ? ` · ${out.links.length} connection${out.links.length > 1 ? 's' : ''}` : ''}`);
       } catch (err) {
         console.error(err);
@@ -452,7 +492,7 @@ const NODE_W = 160; // world units for a note's longest side
 const web = {
   cam: { x: 0, y: 0, k: 1 }, // screen = world * k + (x, y)
   alpha: 0, dirty: true, running: false, selected: null, query: '', fitted: false,
-  sprites: new Map(), edges: [], spriteTheme: null,
+  sprites: new Map(), edges: [], nodes: [], spriteTheme: null,
   heat(a = 1) { this.alpha = Math.max(this.alpha, a); this.kick(); },
   kick() { if (!this.running && $('web').classList.contains('active')) { this.running = true; requestAnimationFrame(frame); } },
 };
@@ -507,11 +547,12 @@ function sprite(n) {
 }
 
 function rebuild() {
+  web.nodes = notes.filter(n => !n.root); // replies to Loom sit inside their note, not on the map
   const byId = new Map(notes.map(n => [n.id, n]));
   const seen = new Set();
   web.edges = [];
   for (const n of notes) for (const l of n.links || []) {
-    const m = byId.get(l.id); if (!m) continue;
+    const m = byId.get(l.id); if (!m || n.root || m.root) continue;
     const key = n.id < m.id ? n.id + m.id : m.id + n.id;
     if (seen.has(key)) continue; seen.add(key);
     web.edges.push({ a: n, b: m, reason: l.reason });
@@ -529,6 +570,7 @@ function rebuild() {
 }
 
 function clusterCentres() {
+  const notes = web.nodes;
   const c = new Map();
   for (const n of notes) {
     if (!n.cluster) continue;
@@ -541,7 +583,7 @@ function clusterCentres() {
 }
 
 function simulate() {
-  const N = notes.length; if (!N) return;
+  const notes = web.nodes, N = notes.length; if (!N) return;
   const a = web.alpha;
   // Repulsion
   for (let i = 0; i < N; i++) {
@@ -610,6 +652,7 @@ function linkedTo(n) {
 }
 
 function zoomToFit(animate = false) {
+  const notes = web.nodes;
   if (!notes.length) return;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const n of notes) { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x); y1 = Math.max(y1, n.y); }
@@ -645,6 +688,7 @@ function frame(t) {
 }
 
 function draw() {
+  const notes = web.nodes;
   const d = DPR(), { x, y, k } = web.cam;
   mctx.setTransform(1, 0, 0, 1, 0, 0);
   mctx.clearRect(0, 0, map.width, map.height);
@@ -701,6 +745,7 @@ function draw() {
 }
 
 function hit(sx, sy) {
+  const notes = web.nodes;
   const { x, y, k } = web.cam, wx = (sx - x) / k, wy = (sy - y) / k;
   for (let i = notes.length - 1; i >= 0; i--) {
     const n = notes[i], [w, h] = nodeSize(n), pad = k < 0.32 ? 14 / k : 10;
@@ -805,12 +850,13 @@ $('toWrite').onclick = showHome;
 $('search').addEventListener('input', e => { web.query = e.target.value.trim().toLowerCase(); web.selected = null; web.kick(); });
 $('search').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
-  const n = notes.find(matches); if (n && web.query) { focusNote(n); e.target.blur(); }
+  const n = web.nodes.find(matches); if (n && web.query) { focusNote(n); e.target.blur(); }
 });
 
 // ---------- thought detail ----------
 
 function openSheet(n) {
+  if (n.root) n = notes.find(m => m.id === n.root) || n; // a reply opens the note it answers
   web.selected = n; web.kick();
   const ink = $('sheetInk'), toggle = $('sheetInkToggle');
   const hasText = asCard(n), isInk = n.kind !== 'text';
@@ -840,6 +886,13 @@ function openSheet(n) {
       box.append(b);
     }
   }
+  const chain = notes.filter(m => m.root === n.id).sort((a, b) => a.created - b.created);
+  if (n.ask && chain.length) {
+    const h = document.createElement('h3'); h.textContent = 'Conversation with Loom'; box.append(h);
+    const line = (who, text) => { const p = document.createElement('p'); p.className = 'convo-line'; const b = document.createElement('b'); b.textContent = who + ' '; p.append(b, document.createTextNode(text)); box.append(p); };
+    line('Loom:', n.ask);
+    for (const r of chain) { line('You:', (r.text || 'A handwritten reply').trim()); if (r.ask) line('Loom:', r.ask); }
+  }
   const seg = $('sheetType');
   seg.hidden = n.status !== 'done';
   const cur = n.type || 'remember';
@@ -868,9 +921,11 @@ function openSheet(n) {
       setTimeout(() => { delete del.dataset.armed; del.textContent = 'Delete'; }, 4000);
       return;
     }
-    notes = notes.filter(m => m !== n);
-    notes.forEach(m => { m.links = (m.links || []).filter(l => l.id !== n.id); });
-    await db.deleteNote(n.id); await db.putNotes(notes.map(({ vx, vy, ...m }) => m));
+    const gone = new Set([n.id, ...notes.filter(m => m.root === n.id).map(m => m.id)]); // its replies go with it
+    notes = notes.filter(m => !gone.has(m.id));
+    notes.forEach(m => { m.links = (m.links || []).filter(l => !gone.has(l.id)); });
+    for (const id of gone) await db.deleteNote(id);
+    await db.putNotes(notes.map(({ vx, vy, ...m }) => m));
     web.sprites.delete(n.id); web.selected = null; web.dirty = true; updateCount();
     closeSheets(); web.heat(0.4);
   };
@@ -980,6 +1035,18 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
   for (const n of notes) { // older notes predate the ladder
     n.kind ||= 'ink'; n.reps ||= []; n.todos ||= []; n.questions ||= [];
     if (n.status === 'done') { n.rung ||= 1; n.due ||= n.created + DAY; }
+  }
+  // Older replies to Loom predate folding: thread them under the note they answer, and rest long or list threads.
+  {
+    const byId = new Map(notes.map(n => [n.id, n])), fixed = new Set();
+    for (const n of notes) { const r = n.askReply && byId.get(n.askReply); if (r && !r.parent) { r.parent = n.id; fixed.add(r); } }
+    const rootOf = n => { let x = n, guard = 0; while (x.parent && byId.get(x.parent) && guard++ < 50) x = byId.get(x.parent); return x; };
+    for (const n of notes) if (n.parent && !n.root) { const r = rootOf(n); if (r !== n) { n.root = r.id; if (r.cluster) n.cluster = r.cluster; fixed.add(n); } }
+    for (const n of notes) {
+      const openAsk = n.status === 'done' && n.ask && !n.askReply && !n.askSkipped;
+      if (openAsk && ((n.root && notes.filter(m => m.root === n.root).length >= MAX_REPLIES) || (!n.root && looksLikeList(n.text)))) { n.askSkipped = Date.now(); fixed.add(n); }
+    }
+    if (fixed.size) db.putNotes([...fixed]).catch(e => console.warn('Could not thread older replies', e));
   }
   fitPaper(); fitMap(); updateCount();
   await initHome({

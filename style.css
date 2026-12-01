@@ -114,6 +114,9 @@ body { touch-action: none; }
 .links .lk b { font-weight: 500; display: block; font-size: 15px; }
 .links .lk span { color: var(--soft); font-size: 13px; }
 .links h3 { font-size: 12px; font-weight: 500; color: var(--soft); letter-spacing: .08em; text-transform: uppercase; margin: 0 0 6px; }
+.links .convo-line { margin: 8px 0; font-size: 15px; line-height: 1.45; }
+.links .convo-line b { font-weight: 600; color: var(--soft); }
+.links h3 + .convo-line, .links .lk + h3 { margin-top: 14px; }
 
 .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
 .row.end { justify-content: flex-end; }
